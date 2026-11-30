@@ -1226,6 +1226,49 @@ thread_local uint32_t g_player_key = 0;
 thread_local PlayerModelKey g_player_models[kPlayerModelCount] = {};
 thread_local uint32_t g_player_model_count = 0;
 thread_local RootScope g_root_scopes[kRootScopeCount] = {};
+
+// Interpolation Test mode (0.9.48+, android_config.cpp). 5 = Tag every model (0.9.57).
+std::atomic<int> g_bt_interp_mode{0};
+
+// Tag every model (0.9.57): like the DK64 port, every model drawn through the shared renderer
+// (func_800DE498) gets a transform id, not just Banjo and the sky, so RT64 pairs it with itself
+// by id instead of guessing (same draw setup, nearest matrix). The id is the model's geometry
+// pointer plus which copy of that model this is in the frame (the game draws its objects in the
+// same order every frame), so 40 identical bushes are 40 ids. Bones get the root id + 1 + bone.
+constexpr uint32_t kAllModelIdBase = 0x20000000U;
+std::atomic<uint32_t> g_model_frame{0};
+struct ModelCount { uint32_t model; uint32_t count; };
+constexpr uint32_t kModelCountSlots = 1024U;
+thread_local ModelCount g_model_counts[kModelCountSlots] = {};
+thread_local uint32_t g_model_counts_frame = 0;
+thread_local uint32_t g_model_ids_used = 0;
+uint32_t g_frame_model_groups = 0;
+uint64_t g_window_model_groups = 0;
+
+uint32_t all_model_transform_id(uint32_t model) {
+    const uint32_t frame = g_model_frame.load(std::memory_order_relaxed);
+    if (g_model_counts_frame != frame) {
+        std::memset(g_model_counts, 0, sizeof(g_model_counts));
+        g_model_counts_frame = frame;
+        g_model_ids_used = 0;
+    }
+    // Open addressing on the model pointer.
+    uint32_t h = (model >> 3) * 2654435761U;
+    for (uint32_t probe = 0; probe < 16U; ++probe) {
+        ModelCount& slot = g_model_counts[(h + probe) & (kModelCountSlots - 1U)];
+        if (slot.model == model || slot.model == 0U) {
+            slot.model = model;
+            const uint32_t nth = slot.count++;
+            if (nth >= 64U) {
+                return 0U;   // more copies than ids: left to RT64's own pairing
+            }
+            // 14 bits from the model pointer, 6 for the copy, 8 left for bones.
+            const uint32_t key = ((model >> 2) ^ (model >> 16)) & 0x3FFFU;
+            return kAllModelIdBase | (key << 14) | (nth << 8);
+        }
+    }
+    return 0U;
+}
 thread_local uint32_t g_root_scope_depth = 0;
 thread_local bool g_bone_scopes[kBoneScopeCount] = {};
 thread_local uint32_t g_bone_scope_depth = 0;
@@ -1513,9 +1556,11 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
             const uint32_t mismatch = g_bt_rt64_projection_mismatches.load(std::memory_order_relaxed);
             static uint32_t lastTeleports = 0;
             const uint32_t teleports = g_bt_rt64_teleports.load(std::memory_order_relaxed);
-            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u\n",
+            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d)\n",
                          turning, yawSteps.size(), uneven, stops, maxStep,
-                         lerped - lastLerped, notLerped - lastNotLerped, mismatch - lastMismatch, teleports - lastTeleports);
+                         lerped - lastLerped, notLerped - lastNotLerped, mismatch - lastMismatch, teleports - lastTeleports,
+                         gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed));
+            g_window_model_groups = 0;
             lastLerped = lerped; lastNotLerped = notLerped; lastMismatch = mismatch; lastTeleports = teleports;
             std::fflush(stderr);
             gaps.clear();
@@ -1558,6 +1603,9 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
                      g_bt_rt64_proj_skipped_other.load(std::memory_order_relaxed));
         std::fflush(stderr);
     }
+    g_model_frame.fetch_add(1, std::memory_order_relaxed);
+    g_window_model_groups += g_frame_model_groups;
+    g_frame_model_groups = 0;
     g_frame_enables = 0;
     g_frame_root_groups = 0;
     g_frame_bone_groups = 0;
@@ -1678,7 +1726,8 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
 
     const bool in_player = g_player_scope_depth != 0U;
     const bool in_sky = g_sky_draw_depth != 0U;
-    if (!in_player && !in_sky) {
+    const bool tag_all = g_bt_interp_mode.load(std::memory_order_relaxed) == 5;
+    if (!in_player && !in_sky && !tag_all) {
         return;
     }
 
@@ -1717,7 +1766,8 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
         return;
     }
 
-    scope.transform_id = player_model_transform_id(g_player_key, model);
+    scope.transform_id = in_player ? player_model_transform_id(g_player_key, model)
+                                   : all_model_transform_id(model);
     if (scope.transform_id == 0U) {
         return;
     }
@@ -1725,7 +1775,12 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
     scope.pushed =
         append_matrix_group(rdram, cursor, scope.transform_id, kRootGroupFlags);
     if (scope.pushed) {
-        ++g_frame_root_groups;
+        if (in_player) {
+            ++g_frame_root_groups;
+        }
+        else {
+            ++g_frame_model_groups;
+        }
     }
     else {
         note_append_failure(2U);
@@ -1767,7 +1822,7 @@ extern "C" void tooie_rt64_push_player_bone(uint8_t* rdram,
     if (rt64_disabled()) {
         return;
     }
-    if (g_player_scope_depth == 0U || g_root_scope_depth == 0U) {
+    if ((g_player_scope_depth == 0U && g_bt_interp_mode.load(std::memory_order_relaxed) != 5) || g_root_scope_depth == 0U) {
         return;
     }
 
@@ -1900,7 +1955,6 @@ extern "C" void tooie_rt64_sky_layer(uint8_t* rdram, recomp_context* ctx) {
 // G_EX_ID_IGNORE), 2 camera blended rotation-aware (decomposed), 3 only tagged objects (camera
 // as normal; untagged pieces not blended, set in RT64). Found with the Rare and Nintendo logos,
 // which flick up and down at 60 (25 Nov).
-static std::atomic<int> g_bt_interp_mode{0};
 extern "C" void bt_set_interp_mode(int mode) { g_bt_interp_mode.store(mode); }
 
 extern "C" void tooie_rt64_tag_projection(uint8_t* rdram, recomp_context* ctx,
