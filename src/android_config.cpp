@@ -730,7 +730,6 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             {2u, "CameraRotationAware", "Camera rotation-aware"},
             {3u, "OnlyTagged", "Only tagged objects"},
             {4u, "BlendShapes", "Blend shapes"},
-            {5u, "TagAll", "Tag every model"},
         };
         graphics_config.add_enum_option(
             "android_interp_test",
@@ -739,8 +738,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             "Camera not blended: the camera moves at the game's own rate. Camera rotation-aware: the "
             "camera is blended with its rotation and position separately. Only tagged objects: just "
             "Banjo, the camera and the sky are blended. Blend shapes: as Normal, and objects whose shape "
-            "the game changes itself (like the spinning logos) are blended too. Tag every model: like the DK64 port, every model gets its own id so it's "
-            "always paired with itself.",
+            "the game changes itself (like the spinning logos) are blended too.",
             interp_options,
             0u
         );

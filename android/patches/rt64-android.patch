@@ -469,7 +469,7 @@ index d7caa12..bc247dc 100644
                  break;
              }
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 80703c0..594c50d 100644
+index 80703c0..e0e7b5e 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -9,7 +9,10 @@
@@ -698,7 +698,7 @@ index 80703c0..594c50d 100644
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
              prevRigidBody = (firstPrevWorkloadMap != nullptr) ? &firstPrevWorkloadMap->transforms[indices.second].rigidBody : nullptr;
-@@ -781,14 +976,22 @@ namespace RT64 {
+@@ -781,14 +976,26 @@ namespace RT64 {
          uint32_t curVertexCount = curWorkload.drawData.worldTransformVertexCount(curTransformIndex);
          uint32_t prevVertexIndex = prevWorkload.drawData.worldTransformVertexIndices[prevTransformIndex];
          uint32_t prevVertexCount = prevWorkload.drawData.worldTransformVertexCount(prevTransformIndex);
@@ -707,7 +707,11 @@ index 80703c0..594c50d 100644
 +        // and blended when Interpolation Test is on Blend shapes.
 +        const bool btUntagged = (curGroup.matrixId == G_EX_ID_AUTO);
 +        const uint8_t btVertexInterpolation = (btUntagged && g_bt_rt64_blend_vertices.load(std::memory_order_relaxed)) ? uint8_t(G_EX_COMPONENT_INTERPOLATE) : curGroup.vertexInterpolation;
-+        if (((btVertexInterpolation != G_EX_COMPONENT_SKIP) || btUntagged || (curGroup.texcoordInterpolation == G_EX_COMPONENT_AUTO)) && (curVertexCount == prevVertexCount)) {
++        // 0.9.58: not for every untagged object any more. Hashing all their vertices to count the
++        // changed ones (0.9.53) included the level's own geometry, tens of thousands of vertices,
++        // twice per frame: matching took 16-20 ms per game frame (max 75) in the 30 Nov log and
++        // dropped in-between frames. Only hashed when they'll be blended (Blend shapes).
++        if (((btVertexInterpolation != G_EX_COMPONENT_SKIP) || (curGroup.texcoordInterpolation == G_EX_COMPONENT_AUTO)) && (curVertexCount == prevVertexCount)) {
              const std::vector<float> &curPosFloats = curWorkload.drawData.posFloats;
              const std::vector<float> &prevPosFloats = prevWorkload.drawData.posFloats;
              std::vector<float> &curVelFloats = curWorkload.drawData.velFloats;
@@ -723,7 +727,7 @@ index 80703c0..594c50d 100644
                  const float *curPosFloatsRef = &curPosFloats[curVertexIndex * 3];
                  const float *prevPosFloatsRef = &prevPosFloats[prevVertexIndex * 3];
                  float *curVelFloatsRef = &curVelFloats[curVertexIndex * 3];
-@@ -845,7 +1048,11 @@ namespace RT64 {
+@@ -845,7 +1052,11 @@ namespace RT64 {
                  matrixIdHash = matrixIdHash * 33 ^ group.matrixId;
  
                  const bool usesIdWithAutoOrdering = (group.matrixId != G_EX_ID_AUTO) && (group.matrixId != G_EX_ID_IGNORE) && (group.ordering == G_EX_ORDER_AUTO);
