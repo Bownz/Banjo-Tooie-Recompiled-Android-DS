@@ -381,7 +381,9 @@ namespace {
         while (true) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             uint8_t* rdram = g_rdram.load();
-            if (rdram == nullptr) {
+            // 0.9.60: only while the game runs. On 25 Nov this thread crashed (SIGSEGV) reading
+            // RAM while Android's screen recorder had the game stopped.
+            if (rdram == nullptr || !ultramodern::is_game_started()) {
                 continue;
             }
             const uint32_t mode = read_u32(rdram, kGameMode);

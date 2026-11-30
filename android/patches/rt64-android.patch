@@ -469,7 +469,7 @@ index d7caa12..bc247dc 100644
                  break;
              }
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 80703c0..56a949c 100644
+index 80703c0..20da1f9 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -9,7 +9,11 @@
@@ -500,7 +500,7 @@ index 80703c0..56a949c 100644
  // Counts the projection ids RT64 actually saw, bucketed by kind. The point is
  // to distinguish "the game emitted the tags" from "RT64 received them": an
  // append into a display list can return success and still be overwritten by the
-@@ -412,6 +425,150 @@ namespace RT64 {
+@@ -412,6 +425,151 @@ namespace RT64 {
          matchScenes(perspectiveScenes, prevFrame.perspectiveScenes);
          matchScenes(orthographicScenes, prevFrame.orthographicScenes);
  
@@ -629,7 +629,8 @@ index 80703c0..56a949c 100644
 +                btBothFrames++;
 +            }
 +
-+            if ((frameMissed > 0) && (btDetailLines < 120)) {
++            constexpr bool btMissLines = false;   // 0.9.60: per-frame lines off (were the first 120)
++            if (btMissLines && (frameMissed > 0) && (btDetailLines < 120)) {
 +                btDetailLines++;
 +                fprintf(stdout, "Match miss: %u of %u objects new, %u of last frame's left over | new:%s | left:%s | scenes %zu+%zu\n",
 +                    frameMissed, frameAuto, frameLeft, missed, left, perspectiveScenes.size(), orthographicScenes.size());
@@ -651,7 +652,7 @@ index 80703c0..56a949c 100644
          if (!workloadsModified.empty()) {
              thread_local std::vector<BufferUploader::Upload> uploads;
              uploads.clear();
-@@ -566,9 +723,35 @@ namespace RT64 {
+@@ -566,9 +724,35 @@ namespace RT64 {
          lookAtCheckSet.clear();
  
          // Traverse the map and fill the set with all the combinations of transforms to check.
@@ -690,7 +691,7 @@ index 80703c0..56a949c 100644
                  const GameIndices::Projection &curProjIndices = curScene.projections[curIt.second.sceneProjIndex];
                  const Workload &curWorkload = workloadQueue.workloads[curProjIndices.workloadIndex];
                  const FramebufferPair &curFbPair = curWorkload.fbPairs[curProjIndices.fbPairIndex];
-@@ -620,6 +803,9 @@ namespace RT64 {
+@@ -620,6 +804,9 @@ namespace RT64 {
                      lookAtCheckSet.emplace(curLookAtIndex, prevLookAtIndex);
                  }
              }
@@ -700,7 +701,7 @@ index 80703c0..56a949c 100644
          }
  
          // Compute all the differences between transforms and insert them into a vector that will be sorted according to the differences.
-@@ -629,7 +815,46 @@ namespace RT64 {
+@@ -629,7 +816,46 @@ namespace RT64 {
          const RigidBody *prevRigidBody;
          const hlslpp::float4x4 &firstCurViewProj = firstCurWorkload.drawData.viewProjTransforms[firstCurProj.transformsIndex];
          const hlslpp::float4x4 &firstPrevViewProj = firstPrevWorkload.drawData.viewProjTransforms[firstPrevProj.transformsIndex];
@@ -748,7 +749,7 @@ index 80703c0..56a949c 100644
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
              prevRigidBody = (firstPrevWorkloadMap != nullptr) ? &firstPrevWorkloadMap->transforms[indices.second].rigidBody : nullptr;
-@@ -781,14 +1006,26 @@ namespace RT64 {
+@@ -781,14 +1007,26 @@ namespace RT64 {
          uint32_t curVertexCount = curWorkload.drawData.worldTransformVertexCount(curTransformIndex);
          uint32_t prevVertexIndex = prevWorkload.drawData.worldTransformVertexIndices[prevTransformIndex];
          uint32_t prevVertexCount = prevWorkload.drawData.worldTransformVertexCount(prevTransformIndex);
@@ -777,7 +778,7 @@ index 80703c0..56a949c 100644
                  const float *curPosFloatsRef = &curPosFloats[curVertexIndex * 3];
                  const float *prevPosFloatsRef = &prevPosFloats[prevVertexIndex * 3];
                  float *curVelFloatsRef = &curVelFloats[curVertexIndex * 3];
-@@ -845,7 +1082,11 @@ namespace RT64 {
+@@ -845,7 +1083,11 @@ namespace RT64 {
                  matrixIdHash = matrixIdHash * 33 ^ group.matrixId;
  
                  const bool usesIdWithAutoOrdering = (group.matrixId != G_EX_ID_AUTO) && (group.matrixId != G_EX_ID_IGNORE) && (group.ordering == G_EX_ORDER_AUTO);
