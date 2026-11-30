@@ -469,21 +469,22 @@ index d7caa12..bc247dc 100644
                  break;
              }
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 80703c0..e0e7b5e 100644
+index 80703c0..56a949c 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
-@@ -9,7 +9,10 @@
+@@ -9,7 +9,11 @@
  
  #include "xxHash/xxh3.h"
  
 +#include <algorithm>
++#include <iterator>
  #include <atomic>
 +#include <chrono>
 +#include <cstdio>
  
  // TEMPORARY diagnostic (Banjo-Tooie port). Counts the transforms matched by
  // explicit id in the player's id range, which is what tells "the game emitted
-@@ -23,6 +26,15 @@ std::atomic<uint32_t> g_bt_rt64_matched_transforms{0};
+@@ -23,6 +27,15 @@ std::atomic<uint32_t> g_bt_rt64_matched_transforms{0};
  // is a wrong blend that no longer happens -- and a zero count with the ids
  // implemented would mean the ids are not reaching RT64.
  std::atomic<uint32_t> g_bt_rt64_projection_mismatches{0};
@@ -499,7 +500,7 @@ index 80703c0..e0e7b5e 100644
  // Counts the projection ids RT64 actually saw, bucketed by kind. The point is
  // to distinguish "the game emitted the tags" from "RT64 received them": an
  // append into a display list can return success and still be overwritten by the
-@@ -412,6 +424,150 @@ namespace RT64 {
+@@ -412,6 +425,150 @@ namespace RT64 {
          matchScenes(perspectiveScenes, prevFrame.perspectiveScenes);
          matchScenes(orthographicScenes, prevFrame.orthographicScenes);
  
@@ -650,7 +651,56 @@ index 80703c0..e0e7b5e 100644
          if (!workloadsModified.empty()) {
              thread_local std::vector<BufferUploader::Upload> uploads;
              uploads.clear();
-@@ -629,7 +785,46 @@ namespace RT64 {
+@@ -566,9 +723,35 @@ namespace RT64 {
+         lookAtCheckSet.clear();
+ 
+         // Traverse the map and fill the set with all the combinations of transforms to check.
+-        for (std::pair<uint64_t, GameCallMap> curIt : curCallHashMap) {
+-            auto prevRange = prevCallHashMap.equal_range(curIt.first);
+-            for (auto prevIt = prevRange.first; prevIt != prevRange.second; prevIt++) {
++        // Banjo-Tooie port (0.9.59): every draw call was paired with every draw call that hashed
++        // the same last frame, so a bucket of n identical calls cost n x n set inserts (and the
++        // tile and look-at sets the same). With 500-750 draws, matching took 10-15 ms per game
++        // frame (30 Nov 09:23 log) and in-between frames were dropped. Calls come in draw order,
++        // so in a big bucket each call is paired only with the 7 calls around its own position.
++        thread_local std::vector<std::multimap<uint64_t, GameCallMap>::const_iterator> btPrevIts;
++        for (auto curBucket = curCallHashMap.cbegin(); curBucket != curCallHashMap.cend(); ) {
++            const std::multimap<uint64_t, GameCallMap>::const_iterator curBucketEnd = curCallHashMap.upper_bound(curBucket->first);
++            const auto prevRange = prevCallHashMap.equal_range(curBucket->first);
++            btPrevIts.clear();
++            for (auto it = prevRange.first; it != prevRange.second; ++it) {
++                btPrevIts.emplace_back(it);
++            }
++
++            const size_t btCurCount = size_t(std::distance(curBucket, curBucketEnd));
++            const size_t btPrevCount = btPrevIts.size();
++            const bool btWindowed = (btCurCount * btPrevCount) > 64;
++            size_t btCurOrdinal = 0;
++            for (auto curIter = curBucket; curIter != curBucketEnd; ++curIter, ++btCurOrdinal) {
++            const std::pair<const uint64_t, GameCallMap> &curIt = *curIter;
++            size_t btLo = 0, btHi = btPrevCount;
++            if (btWindowed) {
++                const size_t btCentre = (btCurOrdinal * btPrevCount) / btCurCount;
++                btLo = (btCentre > 3) ? (btCentre - 3) : 0;
++                btHi = std::min(btPrevCount, btCentre + 4);
++            }
++
++            for (size_t btJ = btLo; btJ < btHi; btJ++) {
++                const auto prevIt = btPrevIts[btJ];
+                 const GameIndices::Projection &curProjIndices = curScene.projections[curIt.second.sceneProjIndex];
+                 const Workload &curWorkload = workloadQueue.workloads[curProjIndices.workloadIndex];
+                 const FramebufferPair &curFbPair = curWorkload.fbPairs[curProjIndices.fbPairIndex];
+@@ -620,6 +803,9 @@ namespace RT64 {
+                     lookAtCheckSet.emplace(curLookAtIndex, prevLookAtIndex);
+                 }
+             }
++            }
++
++            curBucket = curBucketEnd;
+         }
+ 
+         // Compute all the differences between transforms and insert them into a vector that will be sorted according to the differences.
+@@ -629,7 +815,46 @@ namespace RT64 {
          const RigidBody *prevRigidBody;
          const hlslpp::float4x4 &firstCurViewProj = firstCurWorkload.drawData.viewProjTransforms[firstCurProj.transformsIndex];
          const hlslpp::float4x4 &firstPrevViewProj = firstPrevWorkload.drawData.viewProjTransforms[firstPrevProj.transformsIndex];
@@ -698,7 +748,7 @@ index 80703c0..e0e7b5e 100644
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
              prevRigidBody = (firstPrevWorkloadMap != nullptr) ? &firstPrevWorkloadMap->transforms[indices.second].rigidBody : nullptr;
-@@ -781,14 +976,26 @@ namespace RT64 {
+@@ -781,14 +1006,26 @@ namespace RT64 {
          uint32_t curVertexCount = curWorkload.drawData.worldTransformVertexCount(curTransformIndex);
          uint32_t prevVertexIndex = prevWorkload.drawData.worldTransformVertexIndices[prevTransformIndex];
          uint32_t prevVertexCount = prevWorkload.drawData.worldTransformVertexCount(prevTransformIndex);
@@ -727,7 +777,7 @@ index 80703c0..e0e7b5e 100644
                  const float *curPosFloatsRef = &curPosFloats[curVertexIndex * 3];
                  const float *prevPosFloatsRef = &prevPosFloats[prevVertexIndex * 3];
                  float *curVelFloatsRef = &curVelFloats[curVertexIndex * 3];
-@@ -845,7 +1052,11 @@ namespace RT64 {
+@@ -845,7 +1082,11 @@ namespace RT64 {
                  matrixIdHash = matrixIdHash * 33 ^ group.matrixId;
  
                  const bool usesIdWithAutoOrdering = (group.matrixId != G_EX_ID_AUTO) && (group.matrixId != G_EX_ID_IGNORE) && (group.ordering == G_EX_ORDER_AUTO);
