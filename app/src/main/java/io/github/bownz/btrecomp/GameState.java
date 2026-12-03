@@ -426,6 +426,7 @@ final class GameState {
     private static native int[] nativeSprite(int index, int frame);
     private static native int[] nativeModelIcon(int asset, int size);
     private static native int[] nativeModelSide(int asset, int height);
+    private static native int[] nativeModelView(int asset, float yaw, float pitch, int height);
     private static native int[] nativeFeatherCache(int variant, int height);
 
     private static final java.util.HashMap<Integer, android.graphics.Bitmap> sprites = new java.util.HashMap<>();
@@ -560,6 +561,38 @@ final class GameState {
                 cacheIconTried.put(key, android.os.SystemClock.uptimeMillis());
             }
             if (b != null && onReady != null) onReady.run();
+        });
+        return null;
+    }
+
+    /**
+     * A small model from the player's ROM from any angle (0.9.78): turned yaw degrees, tipped
+     * pitch degrees towards the viewer (90 = from above), in the clef's gold, height pixels tall.
+     * The Jiggy (model 1551) face-on for the pause book's puzzle. Made on the icon worker: null
+     * until ready, then onReady runs.
+     */
+    static android.graphics.Bitmap modelView(int asset, float yaw, float pitch, int height, Runnable onReady) {
+        final int key = 0x40000000 | (asset << 12) ^ (Math.round(yaw) * 31 + Math.round(pitch) * 7) << 4 ^ height;
+        synchronized (sideIcons) {
+            if (sideIcons.containsKey(key)) return sideIcons.get(key);
+            sideIcons.put(key, null);
+        }
+        iconWorker.execute(() -> {
+            android.graphics.Bitmap b = null;
+            try {
+                int[] d = nativeModelView(asset, yaw, pitch, height);
+                if (d != null && d.length > 2 && d[0] > 0 && d[1] > 0 && d.length == 2 + d[0] * d[1]) {
+                    b = android.graphics.Bitmap.createBitmap(d, 2, d[0], d[0], d[1], android.graphics.Bitmap.Config.ARGB_8888);
+                }
+            } catch (UnsatisfiedLinkError | RuntimeException e) {
+                b = null;
+            }
+            if (b != null) {
+                synchronized (sideIcons) {
+                    sideIcons.put(key, b);
+                }
+                if (onReady != null) onReady.run();
+            }
         });
         return null;
     }

@@ -766,8 +766,7 @@ Java_io_github_bownz_btrecomp_GameState_nativeModelIcon(JNIEnv* env, jclass, jin
 // lit from the left, coloured with the note sprite's ramp, drawn 6x over and box-shrunk to `height` pixels tall, soft edges cut
 // to solid or clear so it's pixelled like the game's sprites. {width, height, ARGB...} or null.
 // From the player's ROM: the vertices and the F3DEX2 triangles of its display list.
-extern "C" JNIEXPORT jintArray JNICALL
-Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jint asset, jint height) try {
+static jintArray modelView(JNIEnv* env, jint asset, jint height, float yawDeg, float pitchDeg) try {
     const std::span<const uint8_t> rom = atlasRom();
     if (rom.empty()) return nullptr;
     std::vector<uint8_t> d;
@@ -798,8 +797,13 @@ Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jin
         }
     }
     if (tris.empty() || tris.size() > 20000) return nullptr;
-    const float yaw = 35.0f * 3.14159265f / 180.0f, cy = std::cos(yaw), sy = std::sin(yaw);
-    auto xf = [&](int k) { const float x = vert(size_t(k), 0), y = vert(size_t(k), 1), z = vert(size_t(k), 2); return std::array<float, 3>{ x * cy + z * sy, y, -x * sy + z * cy }; };
+    const float yaw = yawDeg * 3.14159265f / 180.0f, cy = std::cos(yaw), sy = std::sin(yaw);
+    const float pitch = pitchDeg * 3.14159265f / 180.0f, cp = std::cos(pitch), sp = std::sin(pitch);
+    auto xf = [&](int k) {
+        const float x = vert(size_t(k), 0), y = vert(size_t(k), 1), z = vert(size_t(k), 2);
+        const float x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+        return std::array<float, 3>{ x1, y * cp - z1 * sp, y * sp + z1 * cp };
+    };
     float mnx = 1e30f, mxx = -1e30f, mny = 1e30f, mxy = -1e30f;
     for (const auto& t : tris) for (int k : t) { const auto p = xf(k); mnx = std::min(mnx, p[0]); mxx = std::max(mxx, p[0]); mny = std::min(mny, p[1]); mxy = std::max(mxy, p[1]); }
     const int H = std::clamp(int(height), 16, 128), ss = 6;
@@ -873,6 +877,19 @@ Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jin
     return arr;
 } catch (...) {
     return nullptr;
+}
+
+// The side view used for the treble clef (35 degrees round, level).
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jint asset, jint height) {
+    return modelView(env, asset, height, 35.0f, 0.0f);
+}
+
+// Any view (0.9.78): turned yaw degrees about the up axis, then tipped pitch degrees towards the
+// viewer (90: seen from above, the model's -z at the top). The Jiggy (model 1551) face-on.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeModelView(JNIEnv* env, jclass, jint asset, jfloat yaw, jfloat pitch, jint height) {
+    return modelView(env, asset, height, float(yaw), float(pitch));
 }
 
 namespace {
