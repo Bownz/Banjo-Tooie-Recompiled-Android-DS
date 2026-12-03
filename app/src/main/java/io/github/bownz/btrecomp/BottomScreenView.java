@@ -1677,6 +1677,8 @@ public final class BottomScreenView extends View {
 
     /** outlinedSprite key bit: the feather sprite in the low bits, drawn standing in a nest. */
     private static final int FEATHER_NEST = 0x10000;
+    /** In place of a feather sprite: red, gold and red feathers in one nest (the switching nest). */
+    private static final int MIXED_FEATHERS = 0xFFFF;
 
     /**
      * A feather refill as the game shows it, a nest with feathers in it, made from the game's own
@@ -1686,8 +1688,10 @@ public final class BottomScreenView extends View {
      */
     private static android.graphics.Bitmap featherNest(int featherIndex) {
         android.graphics.Bitmap nest = GameState.sprite(0x0B8D);
-        android.graphics.Bitmap feather = GameState.sprite(featherIndex);
-        if (nest == null || feather == null || nest.getWidth() != 32 || nest.getHeight() != 32) return null;
+        boolean mixed = featherIndex == MIXED_FEATHERS;
+        android.graphics.Bitmap feather = GameState.sprite(mixed ? 0x0B4A : featherIndex);
+        android.graphics.Bitmap middle = mixed ? GameState.sprite(0x0B4B) : feather;
+        if (nest == null || feather == null || middle == null || nest.getWidth() != 32 || nest.getHeight() != 32) return null;
         int[] px = new int[32 * 32];
         nest.getPixels(px, 0, 32, 0, 0, 32, 32);
         long sr = 0, sg = 0, sb = 0, n = 0;
@@ -1709,12 +1713,13 @@ public final class BottomScreenView extends View {
         Paint pixel = new Paint();
         Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         c.drawBitmap(straw, null, new RectF(0, 0, 64, 64), pixel);
-        float[] angles = { -28f, 0f, 28f };
-        for (int k = 0; k < 3; k++) {
-            float cx = 32 + (k - 1) * 7, base = 64 * 0.62f + 6;
+        // Fanned wider so each feather reads (3 Dec); the middle one last, in front.
+        float[] angles = { -34f, 0f, 34f };
+        for (int k : new int[] { 0, 2, 1 }) {
+            float cx = 32 + (k - 1) * 11, base = 64 * 0.62f + 6;
             c.save();
             c.rotate(angles[k], cx, base);
-            c.drawBitmap(feather, null, new RectF(cx - 18, base - 36, cx + 18, base), smooth);
+            c.drawBitmap(k == 1 ? middle : feather, null, new RectF(cx - 18, base - 36, cx + 18, base), smooth);
             c.restore();
         }
         int rim = (int) (64 * 0.66f);
@@ -1894,12 +1899,10 @@ public final class BottomScreenView extends View {
             boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS;
             if (refill) {
                 int index = spriteFor(kind);
-                if (kind == GameState.OBJ_SWITCH_FEATHERS) {
-                    // The nest that switches between red and gold: alternate every second.
-                    index = (SystemClock.uptimeMillis() / 1000) % 2 == 0 ? 0x0B4A : 0x0B4B;
-                }
+                // The nest that switches between red and gold: one nest with both (user, 3 Dec).
+                if (kind == GameState.OBJ_SWITCH_FEATHERS) index = MIXED_FEATHERS;
                 if (kind != GameState.OBJ_EGGS) index |= FEATHER_NEST;   // feathers drawn standing in a nest
-                if (index >= 0 && GameState.sprite(index & 0xFFFF) != null) {
+                if (index >= 0 && GameState.sprite((index & 0xFFFF) == MIXED_FEATHERS ? 0x0B4A : index & 0xFFFF) != null) {
                     drawRefill(c, index, x, y, 3.0f * s);   // a bit bigger than before (2.4)
                     return;
                 }
