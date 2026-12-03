@@ -1467,8 +1467,53 @@ static int g_bt_measured_rate = 0;
 static uint32_t g_bt_vi_rate = 0;
 static uint32_t g_bt_rate_overrides = 0;
 
+// Camera cuts (0.9.71). The gameplay and sky projections carry fixed ids, so RT64 blends the
+// view of the frame before a cut with the one after it: one in-between frame shows a view
+// between two unrelated camera spots (a door, a cutscene's new shot, first person). DK64 has
+// camera-cut lockdowns; Tooie had none ("camera-cut detection is not mapped" above). Now, once
+// per game frame, the first projection compares the camera (position 0x8012CE98, yaw
+// 0x8012CEAC, map id 0x80132DC2) with the last frame's: a jump over kCutDistance, a turn over
+// kCutYaw, or a new area starts a new generation, and the projections get new ids
+// (+ 0x10 * generation), which RT64 can't pair with the last frame's: that frame isn't blended.
+static uint32_t g_bt_frame_seq = 0;            // game frames (begin_frame)
+static uint32_t g_bt_cut_checked_seq = ~0U;    // the frame the camera was last compared in
+static uint32_t g_bt_proj_generation = 0;      // 0..15
+static uint32_t g_bt_camera_cuts = 0;          // for Perf camera
+constexpr float kCutDistance = 300.0f;         // units in one game frame
+constexpr float kCutYaw = 45.0f;               // degrees in one game frame
+
+static void bt_check_camera_cut(uint8_t* rdram) {
+    if (g_bt_cut_checked_seq == g_bt_frame_seq) return;
+    g_bt_cut_checked_seq = g_bt_frame_seq;
+    static float prev[4] = { 0, 0, 0, 0 };
+    static uint32_t prevMap = 0;
+    static bool havePrev = false;
+    float cur[4];
+    const uint32_t addr[4] = { 0x8012CE98U, 0x8012CE9CU, 0x8012CEA0U, 0x8012CEACU };
+    for (int i = 0; i < 4; i++) {
+        const uint32_t w = read_word(rdram, addr[i]);
+        std::memcpy(&cur[i], &w, sizeof(float));
+        if (!std::isfinite(cur[i])) return;
+    }
+    const uint32_t map = read_word(rdram, 0x80132DC0U) & 0xFFFFU;
+    if (havePrev) {
+        const float dx = cur[0] - prev[0], dy = cur[1] - prev[1], dz = cur[2] - prev[2];
+        float dyaw = cur[3] - prev[3];
+        while (dyaw > 180.0f) dyaw -= 360.0f;
+        while (dyaw < -180.0f) dyaw += 360.0f;
+        if (dx * dx + dy * dy + dz * dz > kCutDistance * kCutDistance || std::fabs(dyaw) > kCutYaw || map != prevMap) {
+            g_bt_proj_generation = (g_bt_proj_generation + 1U) & 15U;
+            ++g_bt_camera_cuts;
+        }
+    }
+    std::memcpy(prev, cur, sizeof prev);
+    prevMap = map;
+    havePrev = true;
+}
+
 extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     (void)ctx;
+    ++g_bt_frame_seq;
 #if defined(__ANDROID__)
     // The game's own thread (the one building each frame): part of the performance hints, and on
     // the prime core(s) (android/jni/perf_hint.cpp, cpu_layout.cpp; from DK64, 18 Nov).
@@ -1554,12 +1599,14 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
             const uint32_t lerped = g_bt_rt64_cam_lerped.load(std::memory_order_relaxed);
             const uint32_t notLerped = g_bt_rt64_cam_not_lerped.load(std::memory_order_relaxed);
             const uint32_t mismatch = g_bt_rt64_projection_mismatches.load(std::memory_order_relaxed);
-            static uint32_t lastTeleports = 0;
+            static uint32_t lastTeleports = 0, lastCuts = 0;
             const uint32_t teleports = g_bt_rt64_teleports.load(std::memory_order_relaxed);
-            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d)\n",
+            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d) | camera cuts %u\n",
                          turning, yawSteps.size(), uneven, stops, maxStep,
                          lerped - lastLerped, notLerped - lastNotLerped, mismatch - lastMismatch, teleports - lastTeleports,
-                         gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed));
+                         gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed),
+                         g_bt_camera_cuts - lastCuts);
+            lastCuts = g_bt_camera_cuts;
             g_window_model_groups = 0;
             lastLerped = lerped; lastNotLerped = notLerped; lastMismatch = mismatch; lastTeleports = teleports;
             std::fflush(stderr);
@@ -1986,6 +2033,10 @@ extern "C" void tooie_rt64_tag_projection(uint8_t* rdram, recomp_context* ctx,
         else {
             transform_id = kGameplayProjectionId;
         }
+        // A camera cut this frame: new ids for the gameplay and sky projections (see
+        // bt_check_camera_cut). Ortho (HUD) is left alone.
+        bt_check_camera_cut(rdram);
+        transform_id += 0x10U * g_bt_proj_generation;
     }
 
     if (interpMode == 1) {
