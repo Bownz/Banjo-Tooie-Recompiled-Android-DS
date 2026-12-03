@@ -310,8 +310,10 @@ public final class BottomScreenView extends View {
         text.setTextSize(3.4f * u);
         text.setTextAlign(Paint.Align.RIGHT);
         text.setColor(HONEY);
-        int jiggies = GameState.count(GameState.JIGGIES, world);
-        int notes = GameState.count(GameState.NOTES, world);
+        // Only for a known world: count(item, -1) is every world added up (the book's total
+        // row), which showed 150/100 notes in Jinjo Village (0.9.74, user 3 Dec).
+        int jiggies = world >= 0 ? GameState.count(GameState.JIGGIES, world) : GameState.UNKNOWN;
+        int notes = world >= 0 ? GameState.count(GameState.NOTES, world) : GameState.UNKNOWN;
         float baseline = r.centerY() - (text.descent() + text.ascent()) / 2f;
         float noteW = 2.6f * u;
         String right = (jiggies >= 0 ? jiggies + "/" + JIGGIES_PER_WORLD : "–") + " Jiggies  ·  " + (notes >= 0 ? notes + "/100" : "–") + " ";
@@ -2943,14 +2945,25 @@ public final class BottomScreenView extends View {
         }
         areaLabel = titleCase(place);
         areaWorld = GameState.UNKNOWN;
+        // Letters only (the game's apostrophes and spacing vary). Spiral Mountain counts as Isle
+        // o' Hags, as on the game's own totals.
+        String w = lettersOnly(world), pl = lettersOnly(place);
+        if (pl.equals("SPIRALMOUNTAIN")) areaWorld = 0;
         for (int i = 0; i < GameState.WORLDS.length; i++) {
-            if (GameState.WORLDS[i].equalsIgnoreCase(world) || GameState.WORLDS[i].equalsIgnoreCase(place)) {
+            String name = lettersOnly(GameState.WORLDS[i]);
+            if (name.equals(w) || name.equals(pl)) {
                 areaWorld = i;
             }
         }
     }
 
     private int areaWorld = GameState.UNKNOWN;
+
+    private static String lettersOnly(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char ch : s.toCharArray()) if (Character.isLetter(ch)) b.append(Character.toUpperCase(ch));
+        return b.toString();
+    }
     private static final String AREA_WORLDS = "area_worlds";   // area id -> world index (0.9.74)
 
     private static String titleCase(String s) {
