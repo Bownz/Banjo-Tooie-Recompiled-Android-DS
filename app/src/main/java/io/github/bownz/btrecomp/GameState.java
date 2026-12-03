@@ -617,8 +617,36 @@ final class GameState {
         }
     }
 
-    /** A collectible's count in a world (or the total for world -1), or UNKNOWN. */
-    static int count(int item, int world) { return UNKNOWN; }
+    private static native int nativeProgressBits(int first, int count);
+
+    /**
+     * A collectible's count in a world (an index into WORLDS), or UNKNOWN. From the game's
+     * progress bits (0.9.73):
+     *  - Jiggies: bits 552-641, ten per world in the order of WORLDS from Mayahem Temple
+     *    (MT = 552-561; confirmed 13 Nov: MT's Jiggy 9 -> bit 560), then Isle o' Hags (632-641).
+     *  - Notes: 17 bits per world from 1063 (MT = 1063-1079, confirmed: its 16 note nests then
+     *    the treble clef). A nest is 5 notes, the clef 20. Later worlds assumed to follow on.
+     * Isle o' Hags' notes and Cauldron Keep aren't known: UNKNOWN.
+     */
+    static int count(int item, int world) {
+        try {
+            if (item == JIGGIES) {
+                int block = world >= 1 && world <= 8 ? world - 1 : world == 0 ? 8 : -1;
+                if (block < 0) return UNKNOWN;
+                int m = nativeProgressBits(552 + 10 * block, 10);
+                return m < 0 ? UNKNOWN : Integer.bitCount(m);
+            }
+            if (item == NOTES) {
+                if (world < 1 || world > 8) return UNKNOWN;
+                int m = nativeProgressBits(1063 + 17 * (world - 1), 17);
+                if (m < 0) return UNKNOWN;
+                return 5 * Integer.bitCount(m & 0xFFFF) + ((m & 0x10000) != 0 ? 20 : 0);
+            }
+        } catch (UnsatisfiedLinkError e) {
+            return UNKNOWN;
+        }
+        return UNKNOWN;
+    }
 
     // Collectibles, as used by count().
     static final int JIGGIES = 0, NOTES = 1, GLOWBOS = 2, JINJOS = 3, CHEATO_PAGES = 4, HONEYCOMBS = 5;

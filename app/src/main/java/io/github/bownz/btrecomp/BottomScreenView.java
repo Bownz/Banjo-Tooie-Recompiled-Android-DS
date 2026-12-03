@@ -314,7 +314,7 @@ public final class BottomScreenView extends View {
         int notes = GameState.count(GameState.NOTES, world);
         float baseline = r.centerY() - (text.descent() + text.ascent()) / 2f;
         float noteW = 2.6f * u;
-        String right = (jiggies >= 0 ? jiggies + "/" + JIGGIES_PER_WORLD : "–") + " Jiggies  ·  " + value(notes) + " ";
+        String right = (jiggies >= 0 ? jiggies + "/" + JIGGIES_PER_WORLD : "–") + " Jiggies  ·  " + (notes >= 0 ? notes + "/100" : "–") + " ";
         c.drawText(right, r.right - noteW, baseline, text);
         drawNote(c, r.right - noteW * 0.55f, r.centerY(), noteW, HONEY);
         text.setTextAlign(Paint.Align.CENTER);
@@ -1349,7 +1349,7 @@ public final class BottomScreenView extends View {
     private float[] currentObjects() {
         int area = GameState.area();
         long now = SystemClock.uptimeMillis();
-        if (area != objectsArea || now - objectsAt > 2000) {
+        if (area != objectsArea || now - objectsAt > 500) {   // 0.9.73: collected things go within half a second
             objectsArea = area;
             objectsAt = now;
             areaObjects = area >= 0 ? GameState.areaObjects() : new float[0];

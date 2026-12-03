@@ -2044,8 +2044,8 @@ Java_io_github_bownz_btrecomp_GameState_nativeBuildMap(JNIEnv* env, jclass, jint
 // 0x80132DB0, found 13 Nov in a live session, see bt-android-ram-probe.md): up to max entries
 // of x, y, z, kind into out (4 floats each). Returns how many. Kinds: 1 Jiggy, 2 note nest,
 // 3 treble clef, 4 Jinjo, 5 Glowbo, 6 honeycomb, 7 egg refill, 8 red feather refill,
-// 9 Mumbo pad, 10 Jamjars, 18 Cheato page. The list doesn't change when something is collected: where the
-// game keeps that isn't found yet, so collected things still show.
+// 9 Mumbo pad, 10 Jamjars, 18 Cheato page. The list doesn't change when something is collected:
+// collected things are left out using the progress bits and the game's live objects (below).
 int bt_area_objects(const uint8_t* rdram, float* out, int max) {
     const Ram ram{ rdram };
     const uint32_t base = ram.u32(0x80132DB0u);
@@ -2054,6 +2054,52 @@ int bt_area_objects(const uint8_t* rdram, float* out, int max) {
     if (size != 0x14 || count <= 0 || count > 4000 || !ram.ok(base + 0x18, uint32_t(count) * size)) return 0;
     uint32_t flags = ram.u32(0x8012C770u);
     if (!ram.ok(flags, 0xC0)) flags = 0;
+    // The game's live objects (0.9.73, found 3 Dec in 13 Nov marks): a table whose header
+    // address is at 0x80136EE0: u32 record size (0x9C), u32 first record, u32 end. Each record:
+    // +0x04 f32 x, y, z; +0x65 bit 0 set while a refill cache is full (cleared when emptied, set
+    // again when it refills); +0x66 bit 0x40 set while the record is in use. A collected note
+    // nest or treble clef has no record any more. The whole area's objects are listed, near or
+    // far. Checked against 9 marks: before/after a note nest (x3), a feather cache, an egg cache,
+    // and caches that had refilled.
+    struct LiveObject { float x, y, z; bool full; };
+    std::vector<LiveObject> live;
+    bool liveOk = false;
+    {
+        const uint32_t h = ram.u32(0x80136EE0u);
+        if (ram.ok(h, 12) && ram.u32(h) == 0x9Cu) {
+            const uint32_t first = ram.u32(h + 4), end = ram.u32(h + 8);
+            if (end > first && ram.ok(first, end - first) && (end - first) % 0x9Cu == 0 && (end - first) / 0x9Cu <= 4000u) {
+                liveOk = true;
+                for (uint32_t a = first; a < end; a += 0x9Cu) {
+                    if ((ram.u16(a + 0x66) & 0x40) == 0) continue;
+                    live.push_back({ ram.f32(a + 4), ram.f32(a + 8), ram.f32(a + 12), (ram.u8(a + 0x65) & 1) != 0 });
+                }
+                if (live.empty()) liveOk = false;
+            }
+        }
+    }
+    // 0: no record at (x, y, z) (collected), 1: there and full, 2: there but empty.
+    auto liveState = [&](int x, int y, int z) {
+        int state = 0;
+        for (const LiveObject& o : live) {
+            if (std::fabs(o.x - float(x)) < 2.0f && std::fabs(o.y - float(y)) < 2.0f && std::fabs(o.z - float(z)) < 2.0f) {
+                if (o.full) return 1;
+                state = 2;
+            }
+        }
+        return state;
+    };
+    // The live table must belong to this area (during an area change it can still hold the old
+    // one's objects): at least 3 of the area's placed objects must have a record.
+    if (liveOk) {
+        int matched = 0;
+        for (int k = 0; k < count && matched < 3; k++) {
+            const uint32_t a = base + 0x18 + uint32_t(k) * size;
+            if ((ram.u16(a + 6) & 0x7F) != 0x0C || ram.u16(a + 10) != 0) continue;
+            if (liveState(ram.s16(a), ram.s16(a + 2), ram.s16(a + 4)) != 0) matched++;
+        }
+        if (matched < 3) liveOk = false;
+    }
     int n = 0;
     for (int k = 0; k < count && n < max; k++) {
         const uint32_t a = base + 0x18 + uint32_t(k) * size;
@@ -2093,6 +2139,12 @@ int bt_area_objects(const uint8_t* rdram, float* out, int max) {
             default: break;
         }
         if (kind == 0) continue;
+        // Note nests and treble clefs collected (gone from the live objects), and refill caches
+        // emptied (they show again when they refill).
+        if (liveOk && (id == 0x01D7 || id == 0x01D8 || id == 0x01CE || id == 0x01CF || id == 0x01E9 || id == 0x04A6)) {
+            const int st = liveState(x, y, z);
+            if (st == 0 || (st == 2 && id != 0x01D7 && id != 0x01D8)) continue;
+        }
         // Already collected: the game's progress flags (a bit array; pointer at 0x8012C770,
         // the same bits the save file keeps). Jiggies, Jinjos, Glowbos and empty honeycombs carry
         // their number in the field after the zero (number << 7); each kind's bits run on from a
@@ -2176,6 +2228,24 @@ Java_io_github_bownz_btrecomp_GameState_nativeAreaObjects(JNIEnv* env, jclass, j
     const int n = bt_area_objects(rdram, buf.data(), int(len / 4));
     if (n > 0) env->SetFloatArrayRegion(out, 0, n * 4, buf.data());
     return n;
+}
+
+// The game's progress bits first .. first + count - 1 (count <= 31) as a mask (bit i = first + i),
+// or -1 while there's no game or the bit array can't be read (pointer at 0x8012C770; see
+// bt_area_objects). For the bottom screen's Jiggy and note counts (0.9.73).
+extern "C" JNIEXPORT jint JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeProgressBits(JNIEnv*, jclass, jint first, jint count) {
+    uint8_t* rdram = bt_android_running_rdram();
+    if (rdram == nullptr || first < 0 || count <= 0 || count > 31 || first + count > 0x1000) return -1;
+    const Ram ram{ rdram };
+    const uint32_t flags = ram.u32(0x8012C770u);
+    if (!ram.ok(flags, 0x200)) return -1;
+    jint mask = 0;
+    for (int i = 0; i < count; i++) {
+        const int b = first + i;
+        if ((ram.u8(flags + uint32_t(b >> 3)) >> (b & 7)) & 1) mask |= jint(1) << i;
+    }
+    return mask;
 }
 
 // See bt_map_shows_level_above.
