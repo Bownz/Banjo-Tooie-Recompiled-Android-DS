@@ -94,6 +94,8 @@ namespace {
     std::atomic<bool> bottom_map{ true };
     std::atomic<int> map_style{ 2 };   // Bottom Screen Map Style: 0 Atlas, 1 Classic, 2 Illustrated
     std::atomic<int> map_background{ 0 };   // Map Background: 0 Parchment, 1 Plain
+    std::atomic<bool> map_layers{ true };   // Map Layers: Auto (lower floors cut in) or Off
+    std::atomic<bool> glitch_capture{ false };   // Video > Glitch Capture (GlitchReporter.java)
 
     std::filesystem::path config_file(const char* name) {
         return recomp::get_config_path() / name;
@@ -268,6 +270,24 @@ namespace {
         config.add_option_change_callback("android_map_background",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 map_background.store(int(std::get<uint32_t>(cur)));
+                save_touch_config(context);
+            });
+        static EnumOptionVector layer_options = {
+            {0u, "Off", "Off"},
+            {1u, "Auto", "Auto"},
+        };
+        config.add_enum_option(
+            "android_map_layers",
+            "Map Layers",
+            "Auto: when something is over Banjo (a cave roof, a path above, a building's upper floor), "
+            "the map cuts away the part over him to show the floor he's on. Off: always the whole "
+            "area seen from straight above.",
+            layer_options,
+            1u
+        );
+        config.add_option_change_callback("android_map_layers",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                map_layers.store(std::get<uint32_t>(cur) == 1u);
                 save_touch_config(context);
             });
         config.add_enum_option(
@@ -764,6 +784,19 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 apply_live_log(std::get<uint32_t>(cur));
             });
+        graphics_config.add_enum_option(
+            "android_glitch_capture",
+            "Glitch Capture",
+            "For testing: keeps the last few seconds of the game screen as small pictures, so a glitch "
+            "report (the Glitch button, or both sticks pressed together) also shows the frames just "
+            "before and after it. Costs a little performance; leave it off when you're not testing.",
+            live_options,
+            0u
+        );
+        graphics_config.add_option_change_callback("android_glitch_capture",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                glitch_capture.store(std::get<uint32_t>(cur) == 1u);
+            });
     }
 
     auto& touch_config = recompui::config::create_config_tab("Touch", touch_config_id, false);
@@ -806,6 +839,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         option(t, "android_bottom_map"),
         option(t, "android_map_style"),
         option(t, "android_map_background"),
+        option(t, "android_map_layers"),
         option(t, "android_cutscene_dim"),
     }, { g, t });
 
@@ -885,6 +919,12 @@ void bt::android::after_config_loaded() {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_live_log");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
             apply_live_log(*value);
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_glitch_capture");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            glitch_capture.store(*value == 1u);
         }
     }
     {
@@ -1014,9 +1054,11 @@ Java_io_github_bownz_btrecomp_TouchInput_nativeTouchFeedback(JNIEnv*, jclass) {
 }
 
 // Bit 1 Bottom Screen Buttons, bit 2 Dim During Cutscenes, bit 4 Video > Show FPS, bit 8 buttons
-// slide in while Z is held, bit 16 Bottom Screen Map off, bit 32 Map Style Classic.
+// slide in while Z is held, bit 16 Bottom Screen Map off, bit 32 Map Style Classic, 64 Plain
+// background, 128 Illustrated, 256 Map Layers off, 512 Video > Glitch Capture on.
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_btrecomp_GameState_nativeBottomSettings(JNIEnv*, jclass) {
     const int buttons = bottom_buttons.load();
-    return (buttons != 0 ? 1 : 0) | (cutscene_dim.load() ? 2 : 0) | (show_fps.load() ? 4 : 0) | (buttons == 2 ? 8 : 0) | (bottom_map.load() ? 0 : 16) | (map_style.load() == 1 ? 32 : 0) | (map_background.load() == 1 ? 64 : 0) | (map_style.load() == 2 ? 128 : 0);
+    return (buttons != 0 ? 1 : 0) | (cutscene_dim.load() ? 2 : 0) | (show_fps.load() ? 4 : 0) | (buttons == 2 ? 8 : 0) | (bottom_map.load() ? 0 : 16) | (map_style.load() == 1 ? 32 : 0) | (map_background.load() == 1 ? 64 : 0) | (map_style.load() == 2 ? 128 : 0)
+        | (map_layers.load() ? 0 : 256) | (glitch_capture.load() ? 512 : 0);
 }

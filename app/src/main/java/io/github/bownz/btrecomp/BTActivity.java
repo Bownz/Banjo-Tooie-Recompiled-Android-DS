@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.View;
@@ -210,6 +211,28 @@ public class BTActivity extends SDLActivity
         Diagnostics.markPlaying(this);
         thermalHandler.removeCallbacks(thermalTick);
         thermalHandler.post(thermalTick);
+        // Glitch reports (0.9.70): the game's surface, and the rolling frames while shown.
+        GlitchReporter.setSurface(mSurface);
+        GlitchReporter.setCapturing(true);
+    }
+
+    // Both stick buttons pressed together on a controller: a glitch report (GlitchReporter).
+    private boolean thumbL, thumbR;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        final int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BUTTON_THUMBL || code == KeyEvent.KEYCODE_BUTTON_THUMBR) {
+            final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            if (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP) {
+                final boolean was = thumbL && thumbR;
+                if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) thumbL = down; else thumbR = down;
+                if (!was && thumbL && thumbR && event.getRepeatCount() == 0) {
+                    GlitchReporter.report(this, "both sticks pressed");
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -225,6 +248,8 @@ public class BTActivity extends SDLActivity
         inputManager.unregisterInputDeviceListener(this);
         Diagnostics.markLeaving(this);
         thermalHandler.removeCallbacks(thermalTick);
+        GlitchReporter.setCapturing(false);
+        thumbL = thumbR = false;
         super.onPause();
         setForeground(false);
     }

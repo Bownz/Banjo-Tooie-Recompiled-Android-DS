@@ -115,6 +115,11 @@ public final class BottomScreenView extends View {
 
     // TEMPORARY: the probe's Mark button.
     private final RectF markRect = new RectF();
+    // Glitch reports (0.9.70, GlitchReporter): the button beside Mark, then label chips.
+    private final RectF glitchRect = new RectF();
+    private final RectF[] labelRects = new RectF[GlitchReporter.LABELS.length];
+    private int labelledReport;   // the report already labelled
+    private long glitchFlashAt;
     private int marks;
     private long markFlashAt;
 
@@ -153,8 +158,10 @@ public final class BottomScreenView extends View {
         handler.removeCallbacks(pollTask);
         if (active) {
             handler.post(pollTask);
+            GlitchReporter.setBottom(this);
         } else {
             cancel();
+            GlitchReporter.setBottom(null);
         }
     }
 
@@ -2277,6 +2284,12 @@ public final class BottomScreenView extends View {
                     under = dx * dx + dz * dz < 1500f * 1500f && Math.abs(p[1] - belowAt[1]) < 300f;
                 }
                 if (!under) belowAt = null;
+                // Settings > Map Layers Off (0.9.70): always the whole-area map, top down.
+                if ((GameState.bottomSettings() & 256) != 0) {
+                    under = false;
+                    belowAt = null;
+                    underMisses = 5;
+                }
                 // Out from under for a whole second before the map goes back (stepping along
                 // the edge of a roof doesn't flick it).
                 if (under) {
@@ -3474,12 +3487,38 @@ public final class BottomScreenView extends View {
         text.setColor(flash ? Color.rgb(60, 30, 0) : Color.WHITE);
         text.setTextSize(3.2f * u);
         drawCentered(c, "Mark" + (marks > 0 ? " " + marks : ""), markRect.centerX(), markRect.centerY());
-        text.setTextAlign(Paint.Align.LEFT);
-        text.setColor(Color.argb(170, 232, 213, 168));
-        text.setTextSize(2.4f * u);
-        c.drawText("Test build: tap Mark, collect one thing, Mark again.", markRect.right + 2 * u, r.centerY() + 0.9f * u, text);
+        // Glitch: a report of what's on screen (GlitchReporter).
+        boolean gflash = SystemClock.uptimeMillis() - glitchFlashAt < 300;
+        glitchRect.set(markRect.right + 1.5f * u, r.top, markRect.right + 1.5f * u + bw, r.bottom);
+        fill.setColor(gflash ? HONEY : Color.argb(200, 150, 60, 70));
+        c.drawRoundRect(glitchRect, r.height() / 2, r.height() / 2, fill);
+        text.setColor(gflash ? Color.rgb(60, 30, 0) : Color.WHITE);
+        drawCentered(c, "Glitch", glitchRect.centerX(), glitchRect.centerY());
+        int recent = GlitchReporter.recent(8000);
+        float left = glitchRect.right + 2 * u;
+        if (recent > 0 && recent != labelledReport) {
+            // What kind of glitch: one tap (optional).
+            text.setTextSize(2.4f * u);
+            float cw = Math.min((r.right - left) / GlitchReporter.LABELS.length - u, 18 * u);
+            for (int i = 0; i < labelRects.length; i++) {
+                if (labelRects[i] == null) labelRects[i] = new RectF();
+                labelRects[i].set(left + i * (cw + u), r.top + 0.5f * u, left + i * (cw + u) + cw, r.bottom - 0.5f * u);
+                fill.setColor(Color.argb(210, 70, 52, 30));
+                c.drawRoundRect(labelRects[i], labelRects[i].height() / 2, labelRects[i].height() / 2, fill);
+                text.setColor(Color.rgb(255, 236, 170));
+                drawCentered(c, GlitchReporter.LABELS[i], labelRects[i].centerX(), labelRects[i].centerY());
+            }
+            postInvalidateDelayed(500);
+        } else {
+            for (RectF lr : labelRects) if (lr != null) lr.setEmpty();
+            text.setTextAlign(Paint.Align.LEFT);
+            text.setColor(Color.argb(170, 232, 213, 168));
+            text.setTextSize(2.4f * u);
+            c.drawText(recent > 0 ? "Glitch " + recent + " saved." : "Test build: Mark saves memory; Glitch saves the screens.", left, r.centerY() + 0.9f * u, text);
+            if (recent > 0) postInvalidateDelayed(500);
+        }
         text.setTextAlign(Paint.Align.CENTER);
-        if (flash) {
+        if (flash || gflash) {
             postInvalidateDelayed(300);
         }
     }
@@ -3627,6 +3666,31 @@ public final class BottomScreenView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (glitchRect.contains(x, y)) {
+                android.content.Context ctx = getContext();
+                while (ctx instanceof android.content.ContextWrapper && !(ctx instanceof android.app.Activity)) {
+                    ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
+                }
+                if (ctx instanceof android.app.Activity) {
+                    GlitchReporter.report((android.app.Activity) ctx, "bottom screen button");
+                }
+                glitchFlashAt = SystemClock.uptimeMillis();
+                Haptics.tap(this);
+                invalidate();
+                return true;
+            }
+            int recentGlitch = GlitchReporter.recent(8000);
+            if (recentGlitch > 0 && recentGlitch != labelledReport) {
+                for (int i = 0; i < labelRects.length; i++) {
+                    if (labelRects[i] != null && labelRects[i].contains(x, y)) {
+                        GlitchReporter.label(getContext(), recentGlitch, GlitchReporter.LABELS[i]);
+                        labelledReport = recentGlitch;
+                        Haptics.tap(this);
+                        invalidate();
+                        return true;
+                    }
+                }
+            }
             if (markRect.contains(x, y)) {
                 marks = Math.max(marks, GameState.probeMark(getContext()));
                 markFlashAt = SystemClock.uptimeMillis();

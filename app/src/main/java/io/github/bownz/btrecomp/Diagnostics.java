@@ -231,6 +231,22 @@ final class Diagnostics {
         java.util.List<File> list = new java.util.ArrayList<>();
         if (marks != null) list.addAll(java.util.Arrays.asList(marks));
         java.util.Collections.sort(list);
+        // Glitch reports (GlitchReporter, 0.9.70): files/glitch/g-NN/*, as glitch/g-NN/* in the zip.
+        File glitchRoot = base != null ? new File(base, "glitch") : null;
+        java.util.Map<File, String> names = new java.util.HashMap<>();
+        File[] reports = glitchRoot != null ? glitchRoot.listFiles() : null;
+        if (reports != null) {
+            java.util.Arrays.sort(reports);
+            for (File d : reports) {
+                File[] inside = d.listFiles();
+                if (inside == null) continue;
+                java.util.Arrays.sort(inside);
+                for (File f : inside) {
+                    list.add(f);
+                    names.put(f, "glitch/" + d.getName() + "/" + f.getName());
+                }
+            }
+        }
         if (doors.isFile()) list.add(doors);
         if (list.isEmpty()) {
             return null;
@@ -246,7 +262,8 @@ final class Diagnostics {
                 if (!f.isFile()) {
                     continue;
                 }
-                java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry(f == report || f == doors ? f.getName() : "probe/" + f.getName());
+                String name = names.get(f);
+                java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry(name != null ? name : f == report || f == doors ? f.getName() : "probe/" + f.getName());
                 out.putNextEntry(entry);
                 try (InputStream in = new java.io.FileInputStream(f)) {
                     int n;
