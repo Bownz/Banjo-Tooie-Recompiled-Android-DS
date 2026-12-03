@@ -425,6 +425,7 @@ final class GameState {
 
     private static native int[] nativeSprite(int index, int frame);
     private static native int[] nativeModelIcon(int asset, int size);
+    private static native int[] nativeModelSide(int asset, int height);
 
     private static final java.util.HashMap<Integer, android.graphics.Bitmap> sprites = new java.util.HashMap<>();
 
@@ -484,6 +485,39 @@ final class GameState {
             if (b != null) {
                 synchronized (modelIcons) {
                     modelIcons.put(key, b);
+                }
+                if (onReady != null) onReady.run();
+            }
+        });
+        return null;
+    }
+
+    private static final java.util.HashMap<Integer, android.graphics.Bitmap> sideIcons = new java.util.HashMap<>();
+
+    /**
+     * A small model from the player's ROM seen from the side as a gold, pixelled icon (the treble
+     * clef, model 1773), height pixels tall. Made on the icon worker: null until ready, then
+     * onReady runs. Null for good if it can't be made.
+     */
+    static android.graphics.Bitmap modelSide(int asset, int height, Runnable onReady) {
+        final int key = asset * 4096 + height;
+        synchronized (sideIcons) {
+            if (sideIcons.containsKey(key)) return sideIcons.get(key);
+            sideIcons.put(key, null);
+        }
+        iconWorker.execute(() -> {
+            android.graphics.Bitmap b = null;
+            try {
+                int[] d = nativeModelSide(asset, height);
+                if (d != null && d.length > 2 && d[0] > 0 && d[1] > 0 && d.length == 2 + d[0] * d[1]) {
+                    b = android.graphics.Bitmap.createBitmap(d, 2, d[0], d[0], d[1], android.graphics.Bitmap.Config.ARGB_8888);
+                }
+            } catch (UnsatisfiedLinkError | RuntimeException e) {
+                b = null;
+            }
+            if (b != null) {
+                synchronized (sideIcons) {
+                    sideIcons.put(key, b);
                 }
                 if (onReady != null) onReady.run();
             }

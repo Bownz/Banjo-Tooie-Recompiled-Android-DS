@@ -1551,6 +1551,33 @@ public final class BottomScreenView extends View {
      */
     private final java.util.HashMap<Integer, android.graphics.Bitmap> outlined = new java.util.HashMap<>();
 
+    private static android.graphics.Bitmap outlinedClefSrc, outlinedClefOut;
+
+    /** The model clef with a 1-pixel dark edge, like the outlined refill sprites. */
+    private static android.graphics.Bitmap outlinedClef(android.graphics.Bitmap b) {
+        if (b == outlinedClefSrc && outlinedClefOut != null) return outlinedClefOut;
+        int pad = 1, w = b.getWidth() + 2 * pad, h = b.getHeight() + 2 * pad;
+        int[] src = new int[b.getWidth() * b.getHeight()];
+        b.getPixels(src, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+        int[] out = new int[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int sx = x - pad, sy = y - pad;
+                int s0 = sx >= 0 && sy >= 0 && sx < b.getWidth() && sy < b.getHeight() ? src[sy * b.getWidth() + sx] : 0;
+                if ((s0 >>> 24) != 0) { out[y * w + x] = s0; continue; }
+                boolean near = false;
+                for (int dy = -1; dy <= 1 && !near; dy++)
+                    for (int dx = -1; dx <= 1 && !near; dx++) {
+                        int nx = sx + dx, ny = sy + dy;
+                        near = nx >= 0 && ny >= 0 && nx < b.getWidth() && ny < b.getHeight() && (src[ny * b.getWidth() + nx] >>> 24) != 0;
+                    }
+                if (near) out[y * w + x] = 0xE6281A0C;
+            }
+        outlinedClefSrc = b;
+        outlinedClefOut = android.graphics.Bitmap.createBitmap(out, w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        return outlinedClefOut;
+    }
+
     private static android.graphics.Bitmap clefIcon;
 
     /**
@@ -1846,8 +1873,12 @@ public final class BottomScreenView extends View {
                 }
             }
             boolean minor = refill || kind == GameState.OBJ_HONEYCOMB;
-            if (kind == GameState.OBJ_CLEF) {   // our own gold clef (the game has no clef sprite)
-                android.graphics.Bitmap cb = clefIcon();
+            if (kind == GameState.OBJ_CLEF) {
+                // The game's clef model (1773, from the player's ROM) seen from the side, pixelled
+                // like the note sprite (user, 3 Dec); our own drawn clef until it's ready.
+                android.graphics.Bitmap cb = GameState.modelSide(1773, 40, redraw);
+                if (cb == null) cb = clefIcon();
+                else cb = outlinedClef(cb);
                 float hh = 3.6f * s, hw = hh * cb.getWidth() / cb.getHeight();
                 spriteRect.set(x - hw / 2, y - hh / 2, x + hw / 2, y + hh / 2);
                 c.drawBitmap(cb, null, spriteRect, spritePaint);

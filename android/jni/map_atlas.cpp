@@ -15,6 +15,7 @@
 // where walkable floors overlap, the heights between them. Nothing from the ROM is stored in
 // the repository: this runs on the device, from the player's own ROM.
 
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -755,6 +756,120 @@ Java_io_github_bownz_btrecomp_GameState_nativeModelIcon(JNIEnv* env, jclass, jin
     jintArray a = env->NewIntArray(jsize(out.size()));
     if (a != nullptr) env->SetIntArrayRegion(a, 0, jsize(out.size()), out.data());
     return a;
+} catch (...) {
+    return nullptr;
+}
+
+// A small object model seen from the side as a gold, pixelled icon (the treble clef, 0.9.65: the
+// game has no clef sprite; the user wanted it to look like the game's clef). Turned 35 degrees,
+// lit from the left, coloured with the note sprite's ramp, drawn 6x over and box-shrunk to `height` pixels tall, soft edges cut
+// to solid or clear so it's pixelled like the game's sprites. {width, height, ARGB...} or null.
+// From the player's ROM: the vertices and the F3DEX2 triangles of its display list.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jint asset, jint height) try {
+    const std::span<const uint8_t> rom = atlasRom();
+    if (rom.empty()) return nullptr;
+    std::vector<uint8_t> d;
+    if (!loadAnyAsset(rom, asset, d) || d.size() < 0x40) return nullptr;
+    const uint32_t vo = be32(&d[0x10]), dlo = be32(&d[0x0C]);
+    if (vo == 0 || dlo == 0 || size_t(vo) + 0x18 > d.size() || size_t(dlo) + 8 > d.size()) return nullptr;
+    const size_t nv = (d.size() - vo - 0x18) / 16;
+    auto vert = [&](size_t k, int a) { const uint8_t* q = &d[vo + 0x18 + k * 16 + size_t(a) * 2]; return float(int16_t((q[0] << 8) | q[1])); };
+    std::vector<std::array<int, 3>> tris;
+    int buf[64];
+    std::fill(std::begin(buf), std::end(buf), -1);
+    const uint32_t cmds = std::min<uint32_t>(be32(&d[dlo]), 20000u);
+    size_t pc = size_t(dlo) + 8;
+    for (uint32_t k = 0; k < cmds && pc + 8 <= d.size(); k++, pc += 8) {
+        const uint32_t w0 = be32(&d[pc]), w1 = be32(&d[pc + 4]);
+        const uint32_t op = w0 >> 24;
+        if (op == 0x01) {
+            const int num = int((w0 >> 12) & 0xFF), end = int((w0 >> 1) & 0x7F), start = end - num;
+            const size_t off = (w1 & 0xFFFFFFu) / 16;
+            for (int j = 0; j < num; j++)
+                if (start + j >= 0 && start + j < 64) buf[start + j] = off + size_t(j) < nv ? int(off + size_t(j)) : -1;
+        } else if (op == 0x05 || op == 0x06) {
+            const uint32_t words[2] = { w0, w1 };
+            for (int t = 0; t < (op == 0x06 ? 2 : 1); t++) {
+                const int a = int((words[t] >> 16) & 0xFF) / 2, b = int((words[t] >> 8) & 0xFF) / 2, c = int(words[t] & 0xFF) / 2;
+                if (a < 64 && b < 64 && c < 64 && buf[a] >= 0 && buf[b] >= 0 && buf[c] >= 0) tris.push_back({ buf[a], buf[b], buf[c] });
+            }
+        }
+    }
+    if (tris.empty() || tris.size() > 20000) return nullptr;
+    const float yaw = 35.0f * 3.14159265f / 180.0f, cy = std::cos(yaw), sy = std::sin(yaw);
+    auto xf = [&](int k) { const float x = vert(size_t(k), 0), y = vert(size_t(k), 1), z = vert(size_t(k), 2); return std::array<float, 3>{ x * cy + z * sy, y, -x * sy + z * cy }; };
+    float mnx = 1e30f, mxx = -1e30f, mny = 1e30f, mxy = -1e30f;
+    for (const auto& t : tris) for (int k : t) { const auto p = xf(k); mnx = std::min(mnx, p[0]); mxx = std::max(mxx, p[0]); mny = std::min(mny, p[1]); mxy = std::max(mxy, p[1]); }
+    const int H = std::clamp(int(height), 16, 128), ss = 6;
+    if (mxy - mny < 1.0f) return nullptr;
+    const float S = float(H * ss - 2 * ss) / (mxy - mny);
+    const int W = std::max(1, int((mxx - mnx) * S) + 2 * ss), Hp = H * ss;
+    if (W > 8 * Hp) return nullptr;
+    std::vector<uint32_t> img(size_t(W) * Hp, 0u);
+    std::vector<float> zb(size_t(W) * Hp, -1e30f);
+    float L[3] = { -0.75f, 0.45f, 0.5f };
+    const float ll = std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    for (float& v : L) v /= ll;
+    for (const auto& t : tris) {
+        std::array<float, 3> p[3] = { xf(t[0]), xf(t[1]), xf(t[2]) };
+        const float u[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+        const float v[3] = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+        float n[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+        const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (nl < 1e-6f) continue;
+        for (float& c : n) c /= nl;
+        if (n[2] < 0) for (float& c : n) c = -c;
+        const float lam = std::max(0.0f, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+        // The game's note sprite's own ramp (0xBE9's colours by brightness): dark brown sides,
+        // orange, then bright yellow faces (user, 3 Dec: "colored like the note icon").
+        static const float ramp[6][4] = { { 0.0f, 106, 57, 8 }, { 0.2f, 180, 115, 16 }, { 0.45f, 255, 172, 24 },
+                                          { 0.6f, 255, 205, 57 }, { 0.8f, 255, 238, 82 }, { 1.0f, 255, 255, 120 } };
+        const float tt = std::clamp(0.12f + lam, 0.0f, 1.0f);
+        int ri = 0;
+        while (ri < 4 && tt > ramp[ri + 1][0]) ri++;
+        const float f = (tt - ramp[ri][0]) / (ramp[ri + 1][0] - ramp[ri][0]);
+        auto ch = [&](int c) { return uint32_t(ramp[ri][c] + (ramp[ri + 1][c] - ramp[ri][c]) * f); };
+        const uint32_t col = 0xFF000000u | (ch(1) << 16) | (ch(2) << 8) | ch(3);
+        float q[3][3];
+        for (int i = 0; i < 3; i++) { q[i][0] = (p[i][0] - mnx) * S + ss; q[i][1] = (mxy - p[i][1]) * S + ss; q[i][2] = p[i][2]; }
+        const float den = (q[1][1] - q[2][1]) * (q[0][0] - q[2][0]) + (q[2][0] - q[1][0]) * (q[0][1] - q[2][1]);
+        if (std::fabs(den) < 1e-9f) continue;
+        const int x0 = std::max(0, int(std::min({ q[0][0], q[1][0], q[2][0] }))), x1 = std::min(W - 1, int(std::max({ q[0][0], q[1][0], q[2][0] })) + 1);
+        const int y0 = std::max(0, int(std::min({ q[0][1], q[1][1], q[2][1] }))), y1 = std::min(Hp - 1, int(std::max({ q[0][1], q[1][1], q[2][1] })) + 1);
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                const float X = x + 0.5f, Y = y + 0.5f;
+                const float l1 = ((q[1][1] - q[2][1]) * (X - q[2][0]) + (q[2][0] - q[1][0]) * (Y - q[2][1])) / den;
+                const float l2 = ((q[2][1] - q[0][1]) * (X - q[2][0]) + (q[0][0] - q[2][0]) * (Y - q[2][1])) / den;
+                const float l3 = 1 - l1 - l2;
+                if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+                const float z = l1 * q[0][2] + l2 * q[1][2] + l3 * q[2][2];
+                const size_t i = size_t(y) * W + x;
+                if (z > zb[i]) { zb[i] = z; img[i] = col; }
+            }
+    }
+    const int w = std::max(1, W / ss), h = H;
+    std::vector<jint> out(size_t(2) + size_t(w) * h, 0);
+    out[0] = w; out[1] = h;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (int yy = 0; yy < ss; yy++)
+                for (int xx = 0; xx < ss; xx++) {
+                    const int sx = x * ss + xx, sy2 = y * ss + yy;
+                    if (sx >= W || sy2 >= Hp) continue;
+                    const uint32_t c = img[size_t(sy2) * W + sx];
+                    if ((c >> 24) == 0) continue;
+                    a++; r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255;
+                }
+            // Cover under ~43% of the cell: clear; otherwise solid, in the cell's average colour.
+            if (a * 100 < uint32_t(ss * ss) * 43) continue;
+            out[2 + size_t(y) * w + x] = jint(0xFF000000u | ((r / a) << 16) | ((g / a) << 8) | (b / a));
+        }
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    if (arr != nullptr) env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
 } catch (...) {
     return nullptr;
 }
