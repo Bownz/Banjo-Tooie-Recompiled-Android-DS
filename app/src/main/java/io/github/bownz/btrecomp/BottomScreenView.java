@@ -1553,12 +1553,44 @@ public final class BottomScreenView extends View {
 
     private static android.graphics.Bitmap outlinedClefSrc, outlinedClefOut;
 
-    /** The model clef with a 1-pixel dark edge, like the outlined refill sprites. */
+    private static float lum(int c) {
+        return 0.3f * ((c >> 16) & 255) + 0.59f * ((c >> 8) & 255) + 0.11f * (c & 255);
+    }
+
+    /**
+     * The model clef in the note sprite's own colours, with a 1-pixel dark edge like the outlined
+     * refill sprites. Its pixels are ranked by brightness (plus a top-left-to-bottom-right
+     * slope, the note's own light) and given the note's colours in the same order, so the clef has
+     * the note's spread of yellow, orange and brown (user, 3 Dec: it looked brighter than the note).
+     */
     private static android.graphics.Bitmap outlinedClef(android.graphics.Bitmap b) {
         if (b == outlinedClefSrc && outlinedClefOut != null) return outlinedClefOut;
         int pad = 1, w = b.getWidth() + 2 * pad, h = b.getHeight() + 2 * pad;
         int[] src = new int[b.getWidth() * b.getHeight()];
         b.getPixels(src, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+        android.graphics.Bitmap note = GameState.sprite(0x0BE9);
+        if (note != null) {
+            int[] np = new int[note.getWidth() * note.getHeight()];
+            note.getPixels(np, 0, note.getWidth(), 0, 0, note.getWidth(), note.getHeight());
+            java.util.ArrayList<Integer> colours = new java.util.ArrayList<>();
+            for (int c : np) if ((c >>> 24) > 128) colours.add(c | 0xFF000000);
+            colours.sort((x, y) -> Float.compare(lum(x), lum(y)));
+            java.util.ArrayList<Integer> cells = new java.util.ArrayList<>();
+            final int bw = b.getWidth(), bh = b.getHeight();
+            final float[] key = new float[src.length];
+            for (int i = 0; i < src.length; i++) {
+                if ((src[i] >>> 24) == 0) continue;
+                cells.add(i);
+                key[i] = lum(src[i]) + 50f * (1f - 0.5f * (i % bw) / bw - 0.5f * (i / bw) / (float) bh);
+            }
+            cells.sort((x, y) -> Float.compare(key[x], key[y]));
+            if (!colours.isEmpty()) {
+                for (int r = 0; r < cells.size(); r++) {
+                    int k = Math.min(colours.size() - 1, (int) ((r + 0.5f) / cells.size() * colours.size()));
+                    src[cells.get(r)] = colours.get(k);
+                }
+            }
+        }
         int[] out = new int[w * h];
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
