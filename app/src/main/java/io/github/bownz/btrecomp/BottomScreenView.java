@@ -3045,37 +3045,8 @@ public final class BottomScreenView extends View {
         int cols = 5, rows = 2;
         float cell = Math.min(r.width() / cols, r.height() / rows);
         float ox = r.centerX() - cell * cols / 2f, oy = r.centerY() - cell * rows / 2f;
-        // The game's Jiggy model face-on (0.9.78, user 3 Dec: "use the model for the jiggies and
-        // shift and rotate it around to emulate what you already had"): ten pieces fitted
-        // together like the drawn puzzle, found ones in gold, the rest dark. Model 1551 seen from
-        // above: a 24-unit square body (x -88..-64, z 5..29) with a knob up (z -4..4) and to the
-        // right (x -63..-56), notches on the left and bottom, so the same piece interlocks with
-        // its neighbours. The picture spans z -4..29 (33 units) top to bottom, 1 px margin.
-        android.graphics.Bitmap face = GameState.modelView(1551, 0f, 90f, 96, () -> postInvalidate());
-        if (face != null && GameState.sprite(0x0BE6) != null) {
-            android.graphics.Bitmap jf = jiggyFace(face);
-            float unitsPx = (face.getHeight() - 2) / 33f;             // model unit -> picture pixel
-            float bodyLeft = 1 + 1, bodyTop = 1 + 1 + 9 * unitsPx;    // + the dark edge's pixel
-            float bodyPx = 24 * unitsPx;
-            float cellS = Math.min(r.width() / (cols + 8f / 24f), r.height() / (rows + 9f / 24f));
-            float k = cellS / bodyPx;
-            float gx = r.centerX() - cellS * (cols + 8f / 24f) / 2f;
-            float gy = r.centerY() - cellS * (rows + 9f / 24f) / 2f + cellS * 9f / 24f;
-            for (int i = 0; i < cols * rows; i++) {
-                int col = i % cols, row = i / cols;
-                boolean found = count >= 0 && i < count;
-                float left = gx + col * cellS - bodyLeft * k, top = gy + row * cellS - bodyTop * k;
-                spriteDst.set(left, top, left + jf.getWidth() * k, top + jf.getHeight() * k);
-                c.drawBitmap(jf, null, spriteDst, found ? bookSpritePaint : missingJiggyPaint);
-            }
-            if (count < 0) {
-                text.setColor(TAN);
-                text.setTextSize(3.4f * u);
-                drawCentered(c, "Jiggies: –", r.centerX(), r.centerY());
-            }
-            return;
-        }
-        // Until the model is drawn: the Jiggy sprite.
+        // The game's Jiggy icon (0.9.77): found ones in full colour, the rest dark. (0.9.78 built
+        // the puzzle from the Jiggy model instead; the user found it looked bad, 3 Dec.)
         if (outlinedSprite(0x0BE6) != null) {
             for (int i = 0; i < cols * rows; i++) {
                 int col = i % cols, row = i / cols;
