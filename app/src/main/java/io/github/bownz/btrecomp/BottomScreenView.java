@@ -1606,7 +1606,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_JIGGY: return 0x0BE6;
             case GameState.OBJ_NOTES: case GameState.OBJ_CLEF: return 0x0BE9;
             case GameState.OBJ_JINJO: return 0x0BD0;
-            case GameState.OBJ_GLOWBO: return 0x0BBB;
+            case GameState.OBJ_GLOWBO: return 0x0BF6;   // the Glowbo (user, 3 Dec; 0xBBB was a green glow)
             case GameState.OBJ_HONEYCOMB: return 0x0B4D;
             case GameState.OBJ_EMPTY_HONEYCOMB: return 0x0BEA;
             case GameState.OBJ_EGGS: return 0x0B81;
