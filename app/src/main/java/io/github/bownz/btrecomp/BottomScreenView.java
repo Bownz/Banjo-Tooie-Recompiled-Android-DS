@@ -1836,7 +1836,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_JIGGY: return 0x0BE6;
             case GameState.OBJ_NOTES: case GameState.OBJ_CLEF: return 0x0BE9;
             case GameState.OBJ_JINJO: return 0x0BD0;
-            case GameState.OBJ_GLOWBO: return 0x0BF6;   // the Glowbo (user, 3 Dec; 0xBBB was a green glow)
+            case GameState.OBJ_GLOWBO: return 0x0C06;   // the Glowbo (user, 3 Dec: 0C06 on the labelled sheet; 0xBF6 was a grey head, 0xBBB a green glow)
             case GameState.OBJ_HONEYCOMB: return 0x0B4D;
             case GameState.OBJ_EMPTY_HONEYCOMB: return 0x0BEA;
             case GameState.OBJ_EGGS: return 0x0B8D;   // blue eggs in their nest (0x0B81: one egg)
@@ -2975,6 +2975,11 @@ public final class BottomScreenView extends View {
             areaWorld = GameState.UNKNOWN;
             return;
         }
+        // A stray bracket (Jinjo Village was learnt as "JINJO VILLAGE)": user, 3 Dec, the banner
+        // showed it as the title) is dropped.
+        raw = raw.trim();
+        if (raw.indexOf(')') >= 0 && raw.indexOf('(') < 0) raw = raw.replace(")", "").trim();
+        if (raw.indexOf('(') >= 0 && raw.indexOf(')') < 0) raw = raw.replace("(", "").trim();
         String world = raw.trim(), place = world;
         int open = raw.indexOf('('), close = raw.lastIndexOf(')');
         if (open > 0 && close > open) {
@@ -2987,6 +2992,8 @@ public final class BottomScreenView extends View {
         // o' Hags, as on the game's own totals.
         String w = lettersOnly(world), pl = lettersOnly(place);
         if (pl.equals("SPIRALMOUNTAIN")) areaWorld = 0;
+        // Isle o' Hags' places, for names that come without the world.
+        for (String p : IOH_PLACES) if (pl.equals(p)) areaWorld = 0;
         for (int i = 0; i < GameState.WORLDS.length; i++) {
             String name = lettersOnly(GameState.WORLDS[i]);
             if (name.equals(w) || name.equals(pl)) {
@@ -2996,6 +3003,9 @@ public final class BottomScreenView extends View {
     }
 
     private int areaWorld = GameState.UNKNOWN;
+
+    private static final String[] IOH_PLACES = { "JINJOVILLAGE", "WOODEDHOLLOW", "PLATEAU", "PINEGROVE",
+        "CLIFFTOP", "WASTELAND", "QUAGMIRE", "BOTTLESHOUSE", "HEGGYSEGGSHED", "BANJOSHOUSE" };
 
     private static String lettersOnly(String s) {
         StringBuilder b = new StringBuilder();
@@ -3156,7 +3166,7 @@ public final class BottomScreenView extends View {
             case GameState.JIGGIES: return 0x0BE6;
             case GameState.NOTES: return 0x0BE9;
             case GameState.JINJOS: return 0x0BD3;   // the blue Jinjo (user, 3 Dec)
-            case GameState.GLOWBOS: return 0x0BF6;
+            case GameState.GLOWBOS: return 0x0C06;   // the Glowbo
             case GameState.CHEATO_PAGES: return 0x0BE7;
             case GameState.HONEYCOMBS: return 0x0BEA;   // the empty honeycomb
             default: return -1;
