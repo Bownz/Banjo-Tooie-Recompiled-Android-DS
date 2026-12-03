@@ -2919,6 +2919,7 @@ public final class BottomScreenView extends View {
             if (current != null) lastValidName = current;
             nameBefore = lastValidName;
             if (fresh != null && area >= 0) learnName(names, area, fresh);
+            applyAreaTable(area);
             return;
         }
         if (current != null && !current.equals(lastValidName)) {
@@ -2950,6 +2951,7 @@ public final class BottomScreenView extends View {
         } else {
             areaWorld = before;   // a name without its world: keep the one worked out
         }
+        applyAreaTable(area);
         nameBefore = name;
     }
 
@@ -2966,6 +2968,18 @@ public final class BottomScreenView extends View {
             }
         }
         return false;
+    }
+
+    /**
+     * The world and place from the table of area ids (GameState.AREAS) when the area is in it:
+     * the game writes a name only on entering some areas, and Glitter Gulch Mine's places had none
+     * (0.9.81). A world's main area shows the world alone.
+     */
+    private void applyAreaTable(int area) {
+        if (area < 0 || !GameState.areaKnown(area)) return;
+        areaWorld = GameState.areaWorldOf(area);
+        String place = GameState.areaPlaceOf(area);
+        areaLabel = place != null ? place : GameState.WORLDS[areaWorld];
     }
 
     /** "ISLE O' HAGS ( JINJO VILLAGE )" -> label "Jinjo Village", world Isle o' Hags. */

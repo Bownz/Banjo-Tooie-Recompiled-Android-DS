@@ -652,6 +652,165 @@ final class GameState {
 
     private static native int nativeProgressBits(int first, int count);
 
+    /**
+     * Each area id's world (an index into WORLDS) and place name (null: the world's main area),
+     * from the map table of the Banjo-Tooie Archipelago client (jjjj12212/AP_Banjo-Tooie,
+     * worlds/banjo_tooie/assets/connector_banjo_tooie_bizhawk.lua, MIT licence; 0.9.81, user 3 Dec:
+     * Glitter Gulch Mine's places had no subtitle). Spiral Mountain's areas count as Isle o' Hags.
+     */
+    private static final Object[][] AREAS = {
+        { 0x0AD, 0, "Grunty's Lair" },
+        { 0x0AE, 0, "Behind the waterfall" },
+        { 0x0AF, 0, "Spiral Mountain" },
+        { 0x0B6, 1, "Humba's Wigwam" },
+        { 0x0B7, 1, "Mumbo's Skull" },
+        { 0x0B8, 1, null },
+        { 0x0B9, 1, "Prison Compound" },
+        { 0x0BB, 1, "Mayan Kickball Stadium (Lobby)" },
+        { 0x0C4, 1, "Jade Snake Grove" },
+        { 0x0C5, 1, "Treasure Chamber" },
+        { 0x0C7, 2, null },
+        { 0x0CA, 2, "Fuel Depot" },
+        { 0x0CB, 2, "Crushing Shed" },
+        { 0x0CC, 2, "Flooded Caves" },
+        { 0x0CD, 2, "Water Storage" },
+        { 0x0CE, 2, "Waterfall Cavern" },
+        { 0x0CF, 2, "Power Hut Basement" },
+        { 0x0D1, 2, "Inside Chuffy's Boiler" },
+        { 0x0D2, 2, "Gloomy Caverns" },
+        { 0x0D3, 2, "Generator Cavern" },
+        { 0x0D4, 2, "Power Hut" },
+        { 0x0D5, 3, "Wumba's Wigwam" },
+        { 0x0D6, 3, null },
+        { 0x0D7, 2, "Train Station" },
+        { 0x0D8, 2, "Prospector's Hut" },
+        { 0x0D9, 2, "Mumbo's Skull" },
+        { 0x0DA, 2, "Toxic Gas Cave" },
+        { 0x0DB, 2, "Canary Mary's Cave" },
+        { 0x0DD, 3, "Dodgem Dome Lobby" },
+        { 0x0E1, 3, "Crazy Castle Stockade" },
+        { 0x0E3, 3, "Pump Room" },
+        { 0x0E6, 3, "Star Spinner" },
+        { 0x0E7, 3, "The Inferno" },
+        { 0x0E9, 2, "Humba's Wigwam" },
+        { 0x0EA, 3, "Cave of Horrors" },
+        { 0x0EB, 3, "Haunted Cavern" },
+        { 0x0EC, 3, "Train Station" },
+        { 0x0ED, 4, "Jolly's" },
+        { 0x0EE, 4, "Pawno's Emporium" },
+        { 0x0EF, 4, "Mumbo's Skull" },
+        { 0x0F4, 4, "Ancient Swimming Baths" },
+        { 0x0F6, 4, "Electric Eel's lair" },
+        { 0x0F7, 4, "Seaweed Sanctum" },
+        { 0x0F8, 4, "Inside the Big Fish" },
+        { 0x0F9, 3, "Big Top Tent" },
+        { 0x0FA, 4, "Temple of the Fishes" },
+        { 0x0FC, 4, "Lord Woo Fak Fak's Lair" },
+        { 0x0FF, 4, "Blubber's Wave Race Hire" },
+        { 0x100, 6, null },
+        { 0x101, 6, "Floor 1" },
+        { 0x102, 6, "Train Station" },
+        { 0x103, 6, "Workers' Quarters" },
+        { 0x104, 6, "Trash Compactor" },
+        { 0x105, 6, "Elevator Shaft" },
+        { 0x106, 6, "Floor 2" },
+        { 0x107, 6, "Floor 2 Electromagnetic Chamber" },
+        { 0x108, 6, "Floor 3" },
+        { 0x109, 6, "Floor 3 (Boiler Plant)" },
+        { 0x10A, 6, "Floor 3 (Packing Room)" },
+        { 0x10B, 6, "Floor 4" },
+        { 0x10D, 6, "Floor 4 (Quality Control)" },
+        { 0x10E, 6, "Floor 5" },
+        { 0x10F, 6, "Basement" },
+        { 0x110, 6, "Basement (Repair Depot)" },
+        { 0x111, 6, "Basement (Waste Disposal)" },
+        { 0x112, 5, null },
+        { 0x113, 5, "Terry's Nest" },
+        { 0x114, 5, "Train Station" },
+        { 0x115, 5, "Oogle Boogles' Cave" },
+        { 0x116, 5, "Inside the Mountain" },
+        { 0x117, 5, "River Passage" },
+        { 0x118, 5, "Styracosaurus Family Cave" },
+        { 0x119, 5, "Unga Bunga Cave" },
+        { 0x11A, 5, "Stomping Plains" },
+        { 0x11B, 5, "Bonfire Cavern" },
+        { 0x120, 4, "Humba's Wigwam" },
+        { 0x121, 2, "Chuffy's Wagon" },
+        { 0x123, 5, "Inside Chompa's Belly" },
+        { 0x127, 7, "Lava Side" },
+        { 0x128, 7, "Icy Side" },
+        { 0x129, 7, "Lava Train Station" },
+        { 0x12A, 7, "Icy Side Station" },
+        { 0x12B, 7, "Chilli Billi" },
+        { 0x12C, 7, "Chilly Willy" },
+        { 0x12D, 7, "Kickball Stadium lobby" },
+        { 0x131, 7, "Boggy's Igloo" },
+        { 0x132, 7, "Icicle Grotto" },
+        { 0x133, 7, "Inside the Volcano" },
+        { 0x134, 7, "Mumbo's Skull" },
+        { 0x135, 7, "Humba's Wigwam" },
+        { 0x136, 8, null },
+        { 0x137, 8, "Inside the Trash Can" },
+        { 0x138, 8, "Inside the Cheese Wedge" },
+        { 0x139, 8, "Zubbas' Nest" },
+        { 0x13A, 8, "Central Cavern" },
+        { 0x13D, 8, "Inside the Pot o' Gold" },
+        { 0x13E, 8, "Mumbo's Skull" },
+        { 0x13F, 8, "Mingy Jongo's Skull" },
+        { 0x140, 8, "Wumba's Wigwam" },
+        { 0x141, 0, "Digger Tunnel" },
+        { 0x142, 0, "Jinjo Village" },
+        { 0x143, 0, "Bottles' House" },
+        { 0x14F, 0, "Wooded Hollow" },
+        { 0x150, 0, "Heggy's Egg Shed" },
+        { 0x151, 0, "Jiggywiggy's Temple" },
+        { 0x152, 0, "Plateau" },
+        { 0x153, 0, "Honey B's Hive" },
+        { 0x154, 0, "Pine Grove" },
+        { 0x155, 0, "Cliff Top" },
+        { 0x157, 0, "Humba's Wigwam" },
+        { 0x15A, 0, "Wasteland" },
+        { 0x15B, 0, "Pine Grove Digger Tunnel" },
+        { 0x15C, 0, "Quagmire" },
+        { 0x15D, 9, null },
+        { 0x162, 6, "Clinker's Cavern" },
+        { 0x163, 2, "Ordnance Storage Entrance" },
+        { 0x171, 5, "Mumbo's Skull" },
+        { 0x176, 3, "Mumbo's Skull" },
+        { 0x177, 1, "Targitzan's Slightly Sacred Chamber" },
+        { 0x178, 1, "Inside Targitzan's Temple" },
+        { 0x179, 1, "Temple Lobby" },
+        { 0x17A, 1, "Targitzan's Really Sacred Chamber" },
+        { 0x181, 4, "Sea Bottom Cavern" },
+        { 0x187, 6, "Sewer Entrance" },
+        { 0x1A6, 4, "Smuggler's cavern" },
+        { 0x1A7, 4, null },
+        { 0x1A8, 4, "Atlantis" },
+        { 0x1A9, 4, "Sea Bottom" },
+        { 0x173, 0, "Banjo's House" },
+    };
+    private static final java.util.HashMap<Integer, Object[]> AREA_BY_ID = new java.util.HashMap<>();
+    static {
+        for (Object[] a : AREAS) AREA_BY_ID.put((Integer) a[0], a);
+    }
+
+    /** The world an area belongs to, or UNKNOWN when it isn't in the table. */
+    static int areaWorldOf(int area) {
+        Object[] a = AREA_BY_ID.get(area);
+        return a == null ? UNKNOWN : (Integer) a[1];
+    }
+
+    /** The place's name (null for a world's main area or an area not in the table). */
+    static String areaPlaceOf(int area) {
+        Object[] a = AREA_BY_ID.get(area);
+        return a == null ? null : (String) a[2];
+    }
+
+    /** Whether the area is in the table. */
+    static boolean areaKnown(int area) {
+        return AREA_BY_ID.containsKey(area);
+    }
+
     /** The title screen (0x18B) or file select (0x158): not a place in any world. */
     static boolean titleArea(int area) {
         return area == 0x18B || area == 0x158;
