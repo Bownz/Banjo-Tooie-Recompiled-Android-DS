@@ -2851,10 +2851,28 @@ public final class BottomScreenView extends View {
         android.content.SharedPreferences names = getContext().getSharedPreferences(AREA_NAMES, android.content.Context.MODE_PRIVATE);
         String current = GameState.areaName();
         if (area != nameArea) {
+            final int fromArea = nameArea, fromWorld = areaWorld;
             nameArea = area;
             nameAreaSince = now;
             String known = area >= 0 ? names.getString(Integer.toString(area), builtInName(area)) : null;
             setAreaName(known);
+            // A part of a world whose name doesn't say the world (Jade Snake Grove: user, 3 Dec,
+            // the counts went): the world learnt for it before, else the one walked in from.
+            if (area >= 0) {
+                android.content.SharedPreferences worlds = getContext().getSharedPreferences(AREA_WORLDS, android.content.Context.MODE_PRIVATE);
+                String key = Integer.toString(area);
+                if (areaWorld < 0) {
+                    int saved = worlds.getInt(key, GameState.UNKNOWN);
+                    if (saved >= 0) {
+                        areaWorld = saved;
+                    } else if (fromArea >= 0 && fromWorld >= 0 && !GameState.titleArea(fromArea)) {
+                        areaWorld = fromWorld;
+                        worlds.edit().putInt(key, areaWorld).apply();
+                    }
+                } else {
+                    worlds.edit().putInt(key, areaWorld).apply();
+                }
+            }
             // A name written just before the change is this area's.
             String fresh = pendingName != null && now - pendingAt < 1500 ? pendingName : null;
             pendingName = null;
@@ -2884,7 +2902,14 @@ public final class BottomScreenView extends View {
             return;
         }
         names.edit().putString(Integer.toString(area), name).apply();
+        int before = areaWorld;
         setAreaName(name);
+        if (areaWorld >= 0) {
+            getContext().getSharedPreferences(AREA_WORLDS, android.content.Context.MODE_PRIVATE).edit()
+                .putInt(Integer.toString(area), areaWorld).apply();
+        } else {
+            areaWorld = before;   // a name without its world: keep the one worked out
+        }
         nameBefore = name;
     }
 
@@ -2926,6 +2951,7 @@ public final class BottomScreenView extends View {
     }
 
     private int areaWorld = GameState.UNKNOWN;
+    private static final String AREA_WORLDS = "area_worlds";   // area id -> world index (0.9.74)
 
     private static String titleCase(String s) {
         StringBuilder out = new StringBuilder();
@@ -3233,8 +3259,9 @@ public final class BottomScreenView extends View {
             text.setTextAlign(Paint.Align.CENTER);
             for (int col = 0; col < BOOK_ITEMS.length; col++) {
                 int v = GameState.count(BOOK_ITEMS[col], wld);
-                String value = BOOK_ITEMS[col] == GameState.JIGGIES && v >= 0 ? v + "/" + (total ? JIGGIES_TOTAL : JIGGIES_PER_WORLD) : value(v);
-                boolean complete = BOOK_ITEMS[col] == GameState.JIGGIES && v >= (total ? JIGGIES_TOTAL : JIGGIES_PER_WORLD);
+                int of = GameState.total(BOOK_ITEMS[col], wld);
+                String value = v >= 0 && of > 0 ? v + "/" + of : value(v);
+                boolean complete = v >= 0 && of > 0 && v >= of;
                 fitText(value, colW * 0.9f, Math.min(3.2f * u, rowH * 0.5f));
                 text.setColor(v < 0 ? Color.rgb(150, 136, 116) : complete ? HONEY : CREAM);
                 drawCentered(c, value, b.left + pad + nameW + colW * (col + 0.5f), tmp.centerY());
@@ -3259,7 +3286,8 @@ public final class BottomScreenView extends View {
             c.drawText(BOOK_NAMES[i], b.left + pad + 10 * u, y - (text.descent() + text.ascent()) / 2f, text);
             text.setTextAlign(Paint.Align.RIGHT);
             text.setColor(HONEY);
-            c.drawText(value(GameState.count(BOOK_ITEMS[i], wld)), b.right - pad - 2 * u, y - (text.descent() + text.ascent()) / 2f, text);
+            int have = GameState.count(BOOK_ITEMS[i], wld), of = GameState.total(BOOK_ITEMS[i], wld);
+            c.drawText(have >= 0 && of > 0 ? have + " / " + of : value(have), b.right - pad - 2 * u, y - (text.descent() + text.ascent()) / 2f, text);
             text.setTextAlign(Paint.Align.CENTER);
             if (i < BOOK_ITEMS.length - 1) {
                 stroke.setColor(Color.argb(60, 232, 213, 168));

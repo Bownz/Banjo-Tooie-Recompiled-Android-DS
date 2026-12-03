@@ -619,22 +619,52 @@ final class GameState {
 
     private static native int nativeProgressBits(int first, int count);
 
+    /** The title screen (0x18B) or file select (0x158): not a place in any world. */
+    static boolean titleArea(int area) {
+        return area == 0x18B || area == 0x158;
+    }
+
     /**
-     * A collectible's count in a world (an index into WORLDS), or UNKNOWN. From the game's
-     * progress bits (0.9.73):
-     *  - Jiggies: bits 552-641, ten per world in the order of WORLDS from Mayahem Temple
-     *    (MT = 552-561; confirmed 13 Nov: MT's Jiggy 9 -> bit 560), then Isle o' Hags (632-641).
-     *  - Notes: 17 bits per world from 1063 (MT = 1063-1079, confirmed: its 16 note nests then
-     *    the treble clef). A nest is 5 notes, the clef 20. Later worlds assumed to follow on.
-     * Isle o' Hags' notes and Cauldron Keep aren't known: UNKNOWN.
+     * The progress bits each collectible uses, per world (0.9.73-74). Each kind's bits run in the
+     * order of WORLDS from Mayahem Temple (index 1) to Cloud Cuckooland (8), then Isle o' Hags
+     * (with Spiral Mountain) last. Mayahem Temple's are confirmed by live marks (13 Nov, 30 Nov):
+     * Jiggy 9 -> 560, Jinjo 5 -> 464, Glowbo 1 -> 535, honeycomb 1 -> 506, Cheato page 1 -> 691,
+     * notes 1063-1079. The rest follow the game's totals (90 Jiggies, 45 Jinjos, 17 Glowbos,
+     * 25 Cheato pages, 25 honeycombs), and the user's save fits (set bits only in MT's and the
+     * next world's blocks, plus one at the end of each range: Isle o' Hags / Spiral Mountain).
+     * {first bit of the MT block, per world, Isle o' Hags' first bit, Isle o' Hags' count}.
+     */
+    private static int[] layout(int item) {
+        switch (item) {
+            case JIGGIES: return new int[] { 552, 10, 632, 10 };
+            case JINJOS: return new int[] { 460, 5, 500, 5 };
+            case GLOWBOS: return new int[] { 535, 2, 551, 1 };
+            case CHEATO_PAGES: return new int[] { 691, 3, 715, 1 };
+            case HONEYCOMBS: return new int[] { 506, 3, 530, 1 };
+            default: return null;
+        }
+    }
+
+    private static int bits(int first, int n) {
+        int m = nativeProgressBits(first, n);
+        return m < 0 ? UNKNOWN : Integer.bitCount(m);
+    }
+
+    /**
+     * A collectible's count in a world (an index into WORLDS; -1 for all worlds), or UNKNOWN.
+     * Notes: 17 bits per world from 1063 (16 nests x 5, then the treble clef x 20); Isle o' Hags'
+     * notes aren't known (UNKNOWN). Cauldron Keep has none of these (UNKNOWN).
      */
     static int count(int item, int world) {
         try {
-            if (item == JIGGIES) {
-                int block = world >= 1 && world <= 8 ? world - 1 : world == 0 ? 8 : -1;
-                if (block < 0) return UNKNOWN;
-                int m = nativeProgressBits(552 + 10 * block, 10);
-                return m < 0 ? UNKNOWN : Integer.bitCount(m);
+            if (world < 0) {
+                int sum = 0;
+                boolean any = false;
+                for (int w = 0; w < WORLDS.length; w++) {
+                    int v = count(item, w);
+                    if (v >= 0) { sum += v; any = true; }
+                }
+                return any ? sum : UNKNOWN;
             }
             if (item == NOTES) {
                 if (world < 1 || world > 8) return UNKNOWN;
@@ -642,9 +672,31 @@ final class GameState {
                 if (m < 0) return UNKNOWN;
                 return 5 * Integer.bitCount(m & 0xFFFF) + ((m & 0x10000) != 0 ? 20 : 0);
             }
+            int[] l = layout(item);
+            if (l == null) return UNKNOWN;
+            if (world >= 1 && world <= 8) return bits(l[0] + l[1] * (world - 1), l[1]);
+            if (world == 0) return bits(l[2], l[3]);
         } catch (UnsatisfiedLinkError e) {
             return UNKNOWN;
         }
+        return UNKNOWN;
+    }
+
+    /** How many there are of a collectible in a world (-1: all worlds), or UNKNOWN. */
+    static int total(int item, int world) {
+        if (world < 0) {
+            int sum = 0;
+            for (int w = 0; w < WORLDS.length; w++) {
+                int v = total(item, w);
+                if (v > 0) sum += v;
+            }
+            return sum > 0 ? sum : UNKNOWN;
+        }
+        if (item == NOTES) return world >= 1 && world <= 8 ? 100 : UNKNOWN;
+        int[] l = layout(item);
+        if (l == null) return UNKNOWN;
+        if (world >= 1 && world <= 8) return l[1];
+        if (world == 0) return l[3];
         return UNKNOWN;
     }
 
