@@ -1551,6 +1551,62 @@ public final class BottomScreenView extends View {
      */
     private final java.util.HashMap<Integer, android.graphics.Bitmap> outlined = new java.util.HashMap<>();
 
+    private static android.graphics.Bitmap clefIcon;
+
+    /**
+     * A treble clef in the style of the game's gold note sprite (0.9.64, the user asked for one;
+     * the ROM has no clef sprite): a dark outline, a darker gold side offset down-right like the
+     * note's depth, a light-to-deep gold face and a highlight. Our own drawing, made once.
+     * Drawn in a 40 x 66 box, scaled 3x.
+     */
+    private static android.graphics.Bitmap clefIcon() {
+        if (clefIcon != null) return clefIcon;
+        final float k = 3f;
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap((int) (40 * k), (int) (66 * k), android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        c.scale(k, k);
+        Path p = new Path();
+        p.moveTo(21f, 41f);
+        p.cubicTo(16f, 41.5f, 15f, 35f, 20f, 34f);
+        p.cubicTo(27f, 33f, 29.5f, 43f, 22.5f, 46.5f);
+        p.cubicTo(13f, 50f, 7.5f, 40f, 11f, 33f);
+        p.cubicTo(14f, 26.5f, 22.5f, 21f, 25f, 14f);
+        p.cubicTo(26.8f, 8.5f, 25f, 3.5f, 22f, 5f);
+        p.cubicTo(18.2f, 7f, 17.2f, 13f, 18f, 20f);
+        p.lineTo(21f, 57f);
+        p.cubicTo(21.4f, 61f, 18.5f, 62.5f, 16.5f, 61.5f);
+        Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        line.setStrokeJoin(Paint.Join.ROUND);
+        Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // layers: outline, side, face
+        float[][] layers = { { 0f, 0f, 6.0f }, { 1.0f, 1.0f, 4.2f }, { -0.3f, -0.3f, 4.0f } };
+        int[] colors = { Color.rgb(51, 31, 10), Color.rgb(158, 84, 5), 0 };
+        Shader face = new LinearGradient(6f, 2f, 32f, 64f,
+            new int[] { Color.rgb(255, 242, 140), Color.rgb(255, 204, 38), Color.rgb(235, 148, 10) },
+            new float[] { 0f, 0.45f, 1f }, Shader.TileMode.CLAMP);
+        for (int i = 0; i < layers.length; i++) {
+            c.save();
+            c.translate(layers[i][0], layers[i][1]);
+            if (colors[i] != 0) { line.setShader(null); line.setColor(colors[i]); dot.setShader(null); dot.setColor(colors[i]); }
+            else { line.setShader(face); dot.setShader(face); }
+            line.setStrokeWidth(layers[i][2]);
+            c.drawPath(p, line);
+            c.drawCircle(15.6f, 59.6f, layers[i][2] * 0.62f + 0.4f, dot);
+            c.restore();
+        }
+        line.setShader(null);
+        line.setColor(Color.argb(153, 255, 255, 224));
+        line.setStrokeWidth(1.0f);
+        c.save();
+        c.translate(-1f, -1f);
+        c.drawPath(p, line);
+        c.restore();
+        clefIcon = out;
+        return out;
+    }
+
     /** outlinedSprite key bit: the feather sprite in the low bits, drawn standing in a nest. */
     private static final int FEATHER_NEST = 0x10000;
 
@@ -1781,7 +1837,14 @@ public final class BottomScreenView extends View {
                 }
             }
             boolean minor = refill || kind == GameState.OBJ_HONEYCOMB;
-            float size = kind == GameState.OBJ_CLEF ? 3.4f * s : kind == GameState.OBJ_NOTES ? 2.3f * s : minor ? 2.4f * s : 3.0f * s;
+            if (kind == GameState.OBJ_CLEF) {   // our own gold clef (the game has no clef sprite)
+                android.graphics.Bitmap cb = clefIcon();
+                float hh = 3.6f * s, hw = hh * cb.getWidth() / cb.getHeight();
+                spriteRect.set(x - hw / 2, y - hh / 2, x + hw / 2, y + hh / 2);
+                c.drawBitmap(cb, null, spriteRect, spritePaint);
+                return;
+            }
+            float size = kind == GameState.OBJ_NOTES ? 2.3f * s : minor ? 2.4f * s : 3.0f * s;
             if (drawSprite(c, kind, x, y, size)) return;
         }
         if (kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS) kind = GameState.OBJ_FEATHERS;
