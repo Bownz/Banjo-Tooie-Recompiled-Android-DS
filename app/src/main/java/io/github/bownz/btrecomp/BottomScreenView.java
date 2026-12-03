@@ -1554,15 +1554,16 @@ public final class BottomScreenView extends View {
     private static android.graphics.Bitmap clefIcon;
 
     /**
-     * A treble clef in the style of the game's gold note sprite (0.9.64, the user asked for one;
+     * A treble clef in the style of the game's gold note sprite (0.9.64/0.9.65, the user asked for one;
      * the ROM has no clef sprite): a dark outline, a darker gold side offset down-right like the
      * note's depth, a light-to-deep gold face and a highlight. Our own drawing, made once.
-     * Drawn in a 40 x 66 box, scaled 3x.
+     * Drawn in a 40 x 66 box straight into a 24 x 40 bitmap, so it's pixelled like the game's 32 x 32
+     * sprites (user, 3 Dec), with soft edges cut to solid or clear.
      */
     private static android.graphics.Bitmap clefIcon() {
         if (clefIcon != null) return clefIcon;
-        final float k = 3f;
-        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap((int) (40 * k), (int) (66 * k), android.graphics.Bitmap.Config.ARGB_8888);
+        final float k = 0.6f;
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(24, 40, android.graphics.Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         c.scale(k, k);
         Path p = new Path();
@@ -1581,7 +1582,7 @@ public final class BottomScreenView extends View {
         line.setStrokeJoin(Paint.Join.ROUND);
         Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
         // layers: outline, side, face
-        float[][] layers = { { 0f, 0f, 6.0f }, { 1.0f, 1.0f, 4.2f }, { -0.3f, -0.3f, 4.0f } };
+        float[][] layers = { { 0f, 0f, 7.4f }, { 1.4f, 1.4f, 5.6f }, { -0.3f, -0.3f, 5.2f } };
         int[] colors = { Color.rgb(51, 31, 10), Color.rgb(158, 84, 5), 0 };
         Shader face = new LinearGradient(6f, 2f, 32f, 64f,
             new int[] { Color.rgb(255, 242, 140), Color.rgb(255, 204, 38), Color.rgb(235, 148, 10) },
@@ -1598,11 +1599,19 @@ public final class BottomScreenView extends View {
         }
         line.setShader(null);
         line.setColor(Color.argb(153, 255, 255, 224));
-        line.setStrokeWidth(1.0f);
+        line.setStrokeWidth(1.6f);
         c.save();
         c.translate(-1f, -1f);
         c.drawPath(p, line);
         c.restore();
+        int[] px = new int[24 * 40];
+        out.getPixels(px, 0, 24, 0, 0, 24, 40);
+        for (int i = 0; i < px.length; i++) {
+            int a = px[i] >>> 24;
+            if (a < 100) { px[i] = 0; continue; }
+            px[i] = 0xFF000000 | (px[i] & 0xFFFFFF);   // getPixels gives unpremultiplied colours
+        }
+        out = android.graphics.Bitmap.createBitmap(px, 24, 40, android.graphics.Bitmap.Config.ARGB_8888);
         clefIcon = out;
         return out;
     }
