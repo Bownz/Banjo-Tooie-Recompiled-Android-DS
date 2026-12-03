@@ -631,32 +631,47 @@ public final class BottomScreenView extends View {
     private long bannerAt;
 
     private boolean drawBanner(Canvas c, RectF frame, long now) {
-        String title = areaLabel;
+        // The world as the title and the place under it (0.9.77, user 3 Dec: "Isle o' Hags with a
+        // sub title of the specific place", the same for Mayahem Temple's parts). A place that is
+        // a world's own name (Spiral Mountain, or an area named only by its world) stands alone.
+        String place = areaLabel;
         String worldName = areaWorld >= 0 ? GameState.WORLDS[areaWorld] : null;
-        if (title == null) {
-            title = worldName;
+        String title = worldName != null ? worldName : place;
+        String sub = worldName != null && place != null && !lettersOnly(place).equals(lettersOnly(worldName)) ? place : null;
+        if (worldName != null && place != null && lettersOnly(place).equals("SPIRALMOUNTAIN")) {
+            title = place;   // Spiral Mountain is counted with Isle o' Hags but keeps its own name
+            sub = null;
         }
         if (title == null) {
             bannerText = null;
             return false;
         }
-        if (!title.equals(bannerText)) {
-            bannerText = title;
-            bannerWorld = worldName != null && !worldName.equalsIgnoreCase(title) ? worldName : null;
+        String key = title + "|" + (sub == null ? "" : sub);
+        if (!key.equals(bannerText)) {
+            bannerText = key;
+            bannerWorld = sub;
             bannerAt = now;
         }
         float t = Math.min(1f, (now - bannerAt) / 450f);
         float k = 1.6f, q = t - 1f;
         float drop = 1f + (k + 1f) * q * q * q + k * q * q;   // ease-out with a small bounce
 
-        text.setTypeface(titleFont);
-        text.setTextSize(4.2f * u);
         float maxW = frame.width() * 0.5f;
-        float tw = Math.min(maxW, text.measureText(title));
-        if (text.measureText(title) > maxW) {
-            text.setTextSize(4.2f * u * maxW / text.measureText(title));
+        text.setTypeface(titleFont);
+        float titleSize = 4.2f * u;
+        text.setTextSize(titleSize);
+        if (text.measureText(title) > maxW) titleSize = 4.2f * u * maxW / text.measureText(title);
+        text.setTextSize(titleSize);
+        float tw = text.measureText(title);
+        float subSize = 2.6f * u;
+        if (sub != null) {
+            text.setTypeface(textFont());
+            text.setTextSize(subSize);
+            if (text.measureText(sub) > maxW) subSize = 2.6f * u * maxW / text.measureText(sub);
+            text.setTextSize(subSize);
+            tw = Math.max(tw, text.measureText(sub));
         }
-        float bh = 6.6f * u, bw = tw + 9 * u;
+        float bh = sub != null ? 10.4f * u : 6.6f * u, bw = tw + 9 * u;
         float cx = frame.centerX();
         float by0 = frame.top - 2.8f * u - (1f - drop) * 9f * u, by1 = by0 + bh;
         float bx0 = cx - bw / 2, bx1 = cx + bw / 2;
@@ -688,19 +703,27 @@ public final class BottomScreenView extends View {
         stroke.setStrokeWidth(0.2f * u);
         stroke.setColor(Color.rgb(255, 236, 170));
         c.drawRoundRect(new RectF(bx0 + 0.5f * u, by0 + 0.5f * u, bx1 - 0.5f * u, by1 - 0.5f * u), 0.8f * u, 0.8f * u, stroke);
-        float base = band.centerY() - (text.descent() + text.ascent()) / 2f;
-        if (bannerWorld != null) {
-            base += 0.9f * u;
-        }
         text.setTextAlign(Paint.Align.CENTER);
+        // The title (the world), with a light under-stroke like engraved lettering.
+        text.setTypeface(titleFont);
+        text.setTextSize(titleSize);
+        float titleMid = sub != null ? by0 + 3.6f * u : band.centerY();
+        float base = titleMid - (text.descent() + text.ascent()) / 2f;
         text.setColor(Color.rgb(255, 236, 170));
         c.drawText(title, cx + 0.2f * u, base + 0.25f * u, text);
         text.setColor(INK);
         c.drawText(title, cx, base, text);
-        if (bannerWorld != null) {
-            text.setTextSize(2.1f * u);
-            text.setColor(Color.rgb(120, 66, 12));
-            c.drawText(bannerWorld, cx, by0 + 2.2f * u, text);
+        // The place, smaller, under a thin rule.
+        if (sub != null) {
+            stroke.setStrokeWidth(0.18f * u);
+            stroke.setColor(Color.argb(150, 120, 66, 12));
+            float rw = Math.min(tw, text.measureText(title)) * 0.5f;
+            c.drawLine(cx - rw, by0 + 6.4f * u, cx + rw, by0 + 6.4f * u, stroke);
+            text.setTypeface(textFont());
+            text.setTextSize(subSize);
+            float subBase = by0 + 8.4f * u - (text.descent() + text.ascent()) / 2f;
+            text.setColor(Color.rgb(110, 58, 8));
+            c.drawText(sub, cx, subBase, text);
         }
         text.setTypeface(textFont());
         c.restoreToCount(layer);
@@ -2992,10 +3015,37 @@ public final class BottomScreenView extends View {
     }
 
     /** Jiggywiggy's puzzle: ten jigsaw pieces (two rows of five), filled in as they're found. */
+    // A Jiggy still to find: the game's Jiggy, dark and faint.
+    private final Paint missingJiggyPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    {
+        android.graphics.ColorMatrix m = new android.graphics.ColorMatrix(new float[] {
+            0.10f, 0.10f, 0.05f, 0, 20,
+            0.08f, 0.08f, 0.04f, 0, 12,
+            0.05f, 0.05f, 0.03f, 0, 6,
+            0, 0, 0, 0.75f, 0 });
+        missingJiggyPaint.setColorFilter(new android.graphics.ColorMatrixColorFilter(m));
+    }
+
     private void drawPuzzle(Canvas c, RectF r, int count) {
         int cols = 5, rows = 2;
         float cell = Math.min(r.width() / cols, r.height() / rows);
         float ox = r.centerX() - cell * cols / 2f, oy = r.centerY() - cell * rows / 2f;
+        // The game's Jiggy sprite (0.9.77, user 3 Dec: "make the jiggies look more like actual
+        // jiggies"): found ones in full colour, the rest as dark shapes.
+        if (outlinedSprite(0x0BE6) != null) {
+            for (int i = 0; i < cols * rows; i++) {
+                int col = i % cols, row = i / cols;
+                boolean found = count >= 0 && i < count;
+                drawBookSprite(c, 0x0BE6, ox + (col + 0.5f) * cell, oy + (row + 0.5f) * cell, cell * 0.44f,
+                    found ? bookSpritePaint : missingJiggyPaint);
+            }
+            if (count < 0) {
+                text.setColor(TAN);
+                text.setTextSize(3.4f * u);
+                drawCentered(c, "Jiggies: –", r.centerX(), r.centerY());
+            }
+            return;
+        }
         for (int i = 0; i < cols * rows; i++) {
             int col = i % cols, row = i / cols;
             boolean found = count >= 0 && i < count;
@@ -3084,7 +3134,35 @@ public final class BottomScreenView extends View {
     }
 
     /** Simple drawings for each collectible (not the game's art). */
+    // The game's own sprites for the book's collectibles (0.9.77, user 3 Dec: "use the icons
+    // from the game"), read from the player's ROM at run time. Drawn shapes stay the fallback.
+    private static int bookSprite(int item) {
+        switch (item) {
+            case GameState.JIGGIES: return 0x0BE6;
+            case GameState.NOTES: return 0x0BE9;
+            case GameState.JINJOS: return 0x0BD0;
+            case GameState.GLOWBOS: return 0x0BF6;
+            case GameState.CHEATO_PAGES: return 0x0BE7;
+            case GameState.HONEYCOMBS: return 0x0BEA;   // the empty honeycomb
+            default: return -1;
+        }
+    }
+
+    private final Paint bookSpritePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private final RectF spriteDst = new RectF();
+
+    /** The sprite centred at (x, y), 2r across (its trimmed picture), or false if not loaded. */
+    private boolean drawBookSprite(Canvas c, int index, float x, float y, float r, Paint paint) {
+        android.graphics.Bitmap b = index >= 0 ? outlinedSprite(index) : null;
+        if (b == null) return false;
+        float k = 2f * r / Math.max(b.getWidth(), b.getHeight());
+        spriteDst.set(x - b.getWidth() * k / 2f, y - b.getHeight() * k / 2f, x + b.getWidth() * k / 2f, y + b.getHeight() * k / 2f);
+        c.drawBitmap(b, null, spriteDst, paint);
+        return true;
+    }
+
     private void icon(Canvas c, int item, float x, float y, float r) {
+        if (drawBookSprite(c, bookSprite(item), x, y, r * 1.15f, bookSpritePaint)) return;
         stroke.setStrokeWidth(Math.max(1.5f, r * 0.12f));
         switch (item) {
             case GameState.GLOWBOS:
