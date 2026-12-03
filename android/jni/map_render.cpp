@@ -2044,7 +2044,7 @@ Java_io_github_bownz_btrecomp_GameState_nativeBuildMap(JNIEnv* env, jclass, jint
 // 0x80132DB0, found 13 Nov in a live session, see bt-android-ram-probe.md): up to max entries
 // of x, y, z, kind into out (4 floats each). Returns how many. Kinds: 1 Jiggy, 2 note nest,
 // 3 treble clef, 4 Jinjo, 5 Glowbo, 6 honeycomb, 7 egg refill, 8 red feather refill,
-// 9 Mumbo pad, 10 Jamjars. The list doesn't change when something is collected: where the
+// 9 Mumbo pad, 10 Jamjars, 18 Cheato page. The list doesn't change when something is collected: where the
 // game keeps that isn't found yet, so collected things still show.
 int bt_area_objects(const uint8_t* rdram, float* out, int max) {
     const Ram ram{ rdram };
@@ -2088,6 +2088,7 @@ int bt_area_objects(const uint8_t* rdram, float* out, int max) {
             case 0x0234: kind = 11; break;   // flight pad (Spiral Mountain's island top, 13 Nov)
             case 0x01E5: kind = 15; break;   // warp pad (Mayahem Temple, 13 Nov)
             case 0x01F7: kind = 14; break;   // empty honeycomb (Mayahem Temple, 13 Nov)
+            case 0x0201: kind = 18; break;   // Cheato page (Mayahem Temple 0xB8, 30 Nov: number 1 -> bit 691)
             case 0x0210: kind = 12; break;   // shock jump pad (Spiral Mountain, 13 Nov)
             default: break;
         }
@@ -2106,6 +2107,7 @@ int bt_area_objects(const uint8_t* rdram, float* out, int max) {
             else if (id == 0x01F5) base = 459;
             else if (id == 0x01F8) base = 534;
             else if (id == 0x01F7) base = 505;
+            else if (id == 0x0201) base = 690;   // Cheato pages: 691.. (one sample, 30 Nov)
             if (base >= 0 && number > 0) {
                 const int bit = base + number;
                 if ((ram.u8(flags + uint32_t(bit >> 3)) >> (bit & 7)) & 1) continue;

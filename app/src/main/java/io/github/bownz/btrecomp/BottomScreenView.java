@@ -1421,6 +1421,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_WARP_PAD: return "Warp pad";
             case GameState.OBJ_SILO: return "Warp silo";
             case GameState.OBJ_JAMJARS: return "Jamjars (moves)";
+            case GameState.OBJ_CHEATO: return "Cheato page";
             default: return null;
         }
     }
@@ -1613,6 +1614,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_GOLD_FEATHERS: return 0x0B4B;
             case GameState.OBJ_MUMBO_PAD: return 0x0B9D;
             case GameState.OBJ_JAMJARS: return 0x0BF7;
+            case GameState.OBJ_CHEATO: return 0x0BE7;   // the page scroll
             default: return -1;
         }
     }
