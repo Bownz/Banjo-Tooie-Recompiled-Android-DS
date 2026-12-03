@@ -1368,7 +1368,7 @@ public final class BottomScreenView extends View {
         for (int pass = 0; pass < 2; pass++) {   // small things first, collectibles on top
             for (int i = 0; i + 3 < o.length; i += 4) {
                 int kind = (int) o[i + 3];
-                boolean minor = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS
+                boolean minor = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS
                         || kind == GameState.OBJ_HONEYCOMB;
                 if ((pass == 0) != minor) continue;
                 if (minor && whole > 0.5f) continue;
@@ -1415,6 +1415,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_EGGS: return "Blue eggs";
             case GameState.OBJ_FEATHERS: return "Red feathers";
             case GameState.OBJ_GOLD_FEATHERS: return "Gold feathers";
+            case GameState.OBJ_SWITCH_FEATHERS: return "Red / gold feathers";
             case GameState.OBJ_MUMBO_PAD: return "Mumbo pad";
             case GameState.OBJ_FLIGHT_PAD: return "Flight pad";
             case GameState.OBJ_JUMP_PAD: return "Shock jump pad";
@@ -1442,7 +1443,7 @@ public final class BottomScreenView extends View {
             if ((kind == GameState.OBJ_NOTES || kind == GameState.OBJ_CLEF) && !notesShown) continue;
             if (objectName(kind) == null) continue;
             float ix = r.centerX() + (o[i] - cx) * s, iy = r.centerY() + (o[i + 2] - cz) * s;
-            boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS;
+            boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS;
             float reach = (refill ? 6f : 4f) * u;
             float d = (float) Math.hypot(ix - x, iy - y);
             if (d < reach && (d < bestD || (d <= bestD && kind == GameState.OBJ_JAMJARS))) { bestD = d; best = i; }   // Jamjars over his silo
@@ -1550,10 +1551,57 @@ public final class BottomScreenView extends View {
      */
     private final java.util.HashMap<Integer, android.graphics.Bitmap> outlined = new java.util.HashMap<>();
 
+    /** outlinedSprite key bit: the feather sprite in the low bits, drawn standing in a nest. */
+    private static final int FEATHER_NEST = 0x10000;
+
+    /**
+     * A feather refill as the game shows it, a nest with feathers in it, made from the game's own
+     * pictures (the ROM has egg nests but no feather nest sprite): the blue-egg nest 0x0B8D with
+     * its eggs taken out (the hollow left dark), three of the feather sprite fanned in it, then the
+     * nest's front rim over their quills. 64x64. Null until both sprites are loaded.
+     */
+    private static android.graphics.Bitmap featherNest(int featherIndex) {
+        android.graphics.Bitmap nest = GameState.sprite(0x0B8D);
+        android.graphics.Bitmap feather = GameState.sprite(featherIndex);
+        if (nest == null || feather == null || nest.getWidth() != 32 || nest.getHeight() != 32) return null;
+        int[] px = new int[32 * 32];
+        nest.getPixels(px, 0, 32, 0, 0, 32, 32);
+        long sr = 0, sg = 0, sb = 0, n = 0;
+        for (int y = 16; y < 32; y++) for (int x = 0; x < 32; x++) {
+            int v = px[y * 32 + x];
+            int r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+            if ((v >>> 24) > 128 && !(b > r + 30)) { sr += r; sg += g; sb += b; n++; }
+        }
+        if (n == 0) return null;
+        int hollow = Color.rgb((int) (sr / n * 55 / 100), (int) (sg / n * 50 / 100), (int) (sb / n * 45 / 100));
+        for (int i = 0; i < px.length; i++) {
+            int v = px[i];
+            int r = (v >> 16) & 255, b = v & 255;
+            if ((v >>> 24) > 128 && b > r + 30) px[i] = i / 32 >= 16 ? hollow : 0;   // eggs out
+        }
+        android.graphics.Bitmap straw = android.graphics.Bitmap.createBitmap(px, 32, 32, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint pixel = new Paint();
+        Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        c.drawBitmap(straw, null, new RectF(0, 0, 64, 64), pixel);
+        float[] angles = { -28f, 0f, 28f };
+        for (int k = 0; k < 3; k++) {
+            float cx = 32 + (k - 1) * 7, base = 64 * 0.62f + 6;
+            c.save();
+            c.rotate(angles[k], cx, base);
+            c.drawBitmap(feather, null, new RectF(cx - 18, base - 36, cx + 18, base), smooth);
+            c.restore();
+        }
+        int rim = (int) (64 * 0.66f);
+        c.drawBitmap(straw, new android.graphics.Rect(0, rim / 2, 32, 32), new RectF(0, rim, 64, 64), pixel);
+        return out;
+    }
+
     private android.graphics.Bitmap outlinedSprite(int index) {
         android.graphics.Bitmap o = outlined.get(index);
         if (o != null) return o;
-        android.graphics.Bitmap b = GameState.sprite(index);
+        android.graphics.Bitmap b = (index & FEATHER_NEST) != 0 ? featherNest(index & 0xFFFF) : GameState.sprite(index);
         if (b == null) return null;
         b = trimmed(b);
         int pad = 3, w = b.getWidth() + 2 * pad, h = b.getHeight() + 2 * pad;
@@ -1609,9 +1657,10 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_GLOWBO: return 0x0BF6;   // the Glowbo (user, 3 Dec; 0xBBB was a green glow)
             case GameState.OBJ_HONEYCOMB: return 0x0B4D;
             case GameState.OBJ_EMPTY_HONEYCOMB: return 0x0BEA;
-            case GameState.OBJ_EGGS: return 0x0B81;
+            case GameState.OBJ_EGGS: return 0x0B8D;   // blue eggs in their nest (0x0B81: one egg)
             case GameState.OBJ_FEATHERS: case GameState.OBJ_FLIGHT_PAD: return 0x0B4A;
             case GameState.OBJ_GOLD_FEATHERS: return 0x0B4B;
+            case GameState.OBJ_SWITCH_FEATHERS: return 0x0B4A;
             case GameState.OBJ_MUMBO_PAD: return 0x0B9D;
             case GameState.OBJ_JAMJARS: return 0x0BF7;
             case GameState.OBJ_CHEATO: return 0x0BE7;   // the page scroll
@@ -1718,10 +1767,15 @@ public final class BottomScreenView extends View {
             c.drawCircle(x, y, 1.4f * s, stroke);
             if (drawSprite(c, kind, x, y, 2.6f * s)) return;
         } else {
-            boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS;
+            boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS;
             if (refill) {
                 int index = spriteFor(kind);
-                if (index >= 0 && GameState.sprite(index) != null) {
+                if (kind == GameState.OBJ_SWITCH_FEATHERS) {
+                    // The nest that switches between red and gold: alternate every second.
+                    index = (SystemClock.uptimeMillis() / 1000) % 2 == 0 ? 0x0B4A : 0x0B4B;
+                }
+                if (kind != GameState.OBJ_EGGS) index |= FEATHER_NEST;   // feathers drawn standing in a nest
+                if (index >= 0 && GameState.sprite(index & 0xFFFF) != null) {
                     drawRefill(c, index, x, y, 3.0f * s);   // a bit bigger than before (2.4)
                     return;
                 }
@@ -1730,7 +1784,7 @@ public final class BottomScreenView extends View {
             float size = kind == GameState.OBJ_CLEF ? 3.4f * s : kind == GameState.OBJ_NOTES ? 2.3f * s : minor ? 2.4f * s : 3.0f * s;
             if (drawSprite(c, kind, x, y, size)) return;
         }
-        if (kind == GameState.OBJ_GOLD_FEATHERS) kind = GameState.OBJ_FEATHERS;
+        if (kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS) kind = GameState.OBJ_FEATHERS;
         if (kind == GameState.OBJ_EMPTY_HONEYCOMB) kind = GameState.OBJ_HONEYCOMB;
         stroke.setColor(OUTLINE);
         stroke.setStrokeWidth(0.28f * s);
