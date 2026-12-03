@@ -1731,7 +1731,13 @@ public final class BottomScreenView extends View {
         android.graphics.Bitmap o = outlined.get(index);
         if (o != null) return o;
         android.graphics.Bitmap b = (index & FEATHER_NEST) != 0 ? featherNest(index & 0xFFFF) : GameState.sprite(index);
-        if (b == null) return null;
+        return b == null ? null : outlinedBitmap(index, b);
+    }
+
+    /** b trimmed, with a 1-pixel dark edge, cached under key (outlined). */
+    private android.graphics.Bitmap outlinedBitmap(int key, android.graphics.Bitmap b) {
+        android.graphics.Bitmap o = outlined.get(key);
+        if (o != null) return o;
         b = trimmed(b);
         int pad = 3, w = b.getWidth() + 2 * pad, h = b.getHeight() + 2 * pad;
         int[] src = new int[b.getWidth() * b.getHeight()];
@@ -1752,18 +1758,18 @@ public final class BottomScreenView extends View {
             }
         }
         o = android.graphics.Bitmap.createBitmap(out, w, h, android.graphics.Bitmap.Config.ARGB_8888);
-        outlined.put(index, o);
+        outlined.put(key, o);
         return o;
     }
 
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private void drawRefill(Canvas c, int index, float x, float y, float size) {
+    /** A refill: a soft white glow behind it (never the glow alone: nothing drawn without b). */
+    private void drawRefillBitmap(Canvas c, android.graphics.Bitmap b, float x, float y, float size) {
+        if (b == null) return;
         glowPaint.setShader(new RadialGradient(x, y, size * 0.75f, Color.argb(170, 255, 255, 255), Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP));
         c.drawCircle(x, y, size * 0.75f, glowPaint);
         glowPaint.setShader(null);
-        android.graphics.Bitmap b = outlinedSprite(index);
-        if (b == null) return;
         float k = size / Math.max(b.getWidth(), b.getHeight());
         spriteRect.set(x - b.getWidth() * k / 2, y - b.getHeight() * k / 2, x + b.getWidth() * k / 2, y + b.getHeight() * k / 2);
         c.drawBitmap(b, null, spriteRect, spritePaint);
@@ -1897,13 +1903,26 @@ public final class BottomScreenView extends View {
             if (drawSprite(c, kind, x, y, 2.6f * s)) return;
         } else {
             boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS;
+            if (refill && kind != GameState.OBJ_EGGS) {
+                // Feather caches as the game draws them: its nest model with its feathers in it
+                // (user, 3 Dec: the sprite composite looked bad). The switching cache: red and
+                // gold feathers together.
+                int variant = kind == GameState.OBJ_GOLD_FEATHERS ? 1 : kind == GameState.OBJ_SWITCH_FEATHERS ? 2 : 0;
+                android.graphics.Bitmap fc = GameState.featherCache(variant, 40, redraw);
+                if (fc != null) {
+                    drawRefillBitmap(c, outlinedBitmap(0x20000 | variant, fc), x, y, 3.0f * s);
+                    return;
+                }
+            }
             if (refill) {
+                // Until the model is drawn (or if it can't be): the sprite nest.
                 int index = spriteFor(kind);
-                // The nest that switches between red and gold: one nest with both (user, 3 Dec).
                 if (kind == GameState.OBJ_SWITCH_FEATHERS) index = MIXED_FEATHERS;
                 if (kind != GameState.OBJ_EGGS) index |= FEATHER_NEST;   // feathers drawn standing in a nest
-                if (index >= 0 && GameState.sprite((index & 0xFFFF) == MIXED_FEATHERS ? 0x0B4A : index & 0xFFFF) != null) {
-                    drawRefill(c, index, x, y, 3.0f * s);   // a bit bigger than before (2.4)
+                android.graphics.Bitmap rb = index >= 0 ? outlinedSprite(index) : null;
+                if (rb == null && kind != GameState.OBJ_EGGS) rb = outlinedSprite(spriteFor(kind));   // just the feather
+                if (rb != null) {
+                    drawRefillBitmap(c, rb, x, y, 3.0f * s);   // a bit bigger than before (2.4)
                     return;
                 }
             }

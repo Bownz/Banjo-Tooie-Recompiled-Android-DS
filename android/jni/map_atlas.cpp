@@ -16,6 +16,7 @@
 // the repository: this runs on the device, from the player's own ROM.
 
 #include <array>
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -869,6 +870,195 @@ Java_io_github_bownz_btrecomp_GameState_nativeModelSide(JNIEnv* env, jclass, jin
         }
     jintArray arr = env->NewIntArray(jsize(out.size()));
     if (arr != nullptr) env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+} catch (...) {
+    return nullptr;
+}
+
+namespace {
+// One textured triangle of a small object model, in model units, for nativeFeatherCache.
+struct TexTri {
+    float p[3][3];          // x, y, z
+    float uv[3][2];         // texels
+    float col[3][3];        // vertex colour 0..255
+    const std::vector<uint8_t>* d = nullptr;
+    uint32_t img = 0, pal = 0;   // offsets into d (the model's own texture block), or img == ~0u: none
+    int tw = 32, th = 32, fmt = 2, siz = 0;
+};
+
+uint32_t rgba16(uint16_t v) {
+    const uint32_t r = (v >> 11 & 31) * 255 / 31, g = (v >> 6 & 31) * 255 / 31, b = (v >> 1 & 31) * 255 / 31;
+    return ((v & 1) ? 0xFF000000u : 0u) | (r << 16) | (g << 8) | b;
+}
+
+// A model's textured triangles (F3DEX2 display list: vertices, triangles, the texture image,
+// palette, tile format and size, texture scale). texShift moves every image and palette within
+// the model's own textures: the feather model draws through a texture segment the game sets at
+// run time, and keeps the gold feathers at 0 and the red ones at 0x18C0 (found 3 Dec).
+// keep(centroid x) picks triangles; dx/dy/dz move them.
+bool texturedTris(std::span<const uint8_t> rom, int asset, uint32_t texShift, const std::function<bool(float)>& keep,
+                  std::vector<uint8_t>& d, std::vector<TexTri>& out) {
+    if (!loadAnyAsset(rom, asset, d) || d.size() < 0x60) return false;
+    const uint32_t vo = be32(&d[0x10]), dlo = be32(&d[0x0C]), own = be32(&d[0x08]) >> 16;
+    if (vo == 0 || dlo == 0 || size_t(vo) + 0x18 > d.size() || size_t(dlo) + 8 > d.size() || size_t(own) + 8 > d.size()) return false;
+    const uint32_t ntex = (uint32_t(d[own + 4]) << 8) | d[own + 5];
+    const uint32_t seg = own + 8 + 8 * ntex;
+    const size_t nv = (d.size() - vo - 0x18) / 16;
+    auto s16 = [&](size_t a) { return float(int16_t((d[a] << 8) | d[a + 1])); };
+    int buf[64];
+    std::fill(std::begin(buf), std::end(buf), -1);
+    uint32_t timg = ~0u, img = ~0u, pal = ~0u;
+    int tw = 32, th = 32, fmt = 2, siz = 0;
+    float scS = 1, scT = 1;
+    const uint32_t cmds = std::min<uint32_t>(be32(&d[dlo]), 20000u);
+    size_t pc = size_t(dlo) + 8;
+    for (uint32_t k = 0; k < cmds && pc + 8 <= d.size(); k++, pc += 8) {
+        const uint32_t w0 = be32(&d[pc]), w1 = be32(&d[pc + 4]), op = w0 >> 24;
+        if (op == 0xFD) timg = w1 & 0xFFFFFFu;
+        else if (op == 0xF0 && timg != ~0u) pal = seg + timg + texShift;
+        else if (op == 0xF3 && timg != ~0u) img = seg + timg + texShift;
+        else if (op == 0xF5 && ((w1 >> 24) & 7) == 0) { fmt = int((w0 >> 21) & 7); siz = int((w0 >> 19) & 3); }
+        else if (op == 0xF2 && ((w1 >> 24) & 7) == 0) { tw = int((w1 >> 12) & 0xFFF) / 4 + 1; th = int(w1 & 0xFFF) / 4 + 1; }
+        else if (op == 0xD7) { scS = (w1 >> 16) ? float(w1 >> 16) / 65536.0f : 1.0f; scT = (w1 & 0xFFFF) ? float(w1 & 0xFFFF) / 65536.0f : 1.0f; }
+        else if (op == 0x01) {
+            const int num = int((w0 >> 12) & 0xFF), end = int((w0 >> 1) & 0x7F), start = end - num;
+            const size_t off = (w1 & 0xFFFFFFu) / 16;
+            for (int j = 0; j < num; j++)
+                if (start + j >= 0 && start + j < 64) buf[start + j] = off + size_t(j) < nv ? int(off + size_t(j)) : -1;
+        } else if (op == 0x05 || op == 0x06) {
+            const uint32_t words[2] = { w0, w1 };
+            for (int t = 0; t < (op == 0x06 ? 2 : 1); t++) {
+                const int ix[3] = { int((words[t] >> 16) & 0xFF) / 2, int((words[t] >> 8) & 0xFF) / 2, int(words[t] & 0xFF) / 2 };
+                if (ix[0] >= 64 || ix[1] >= 64 || ix[2] >= 64 || buf[ix[0]] < 0 || buf[ix[1]] < 0 || buf[ix[2]] < 0) continue;
+                TexTri tr;
+                float cx = 0;
+                for (int i = 0; i < 3; i++) {
+                    const size_t a = vo + 0x18 + size_t(buf[ix[i]]) * 16;
+                    tr.p[i][0] = s16(a); tr.p[i][1] = s16(a + 2); tr.p[i][2] = s16(a + 4);
+                    tr.uv[i][0] = s16(a + 8) / 32.0f * scS; tr.uv[i][1] = s16(a + 10) / 32.0f * scT;
+                    tr.col[i][0] = d[a + 12]; tr.col[i][1] = d[a + 13]; tr.col[i][2] = d[a + 14];
+                    cx += tr.p[i][0] / 3;
+                }
+                if (keep && !keep(cx)) continue;
+                tr.img = img; tr.pal = pal; tr.tw = std::max(1, tw); tr.th = std::max(1, th); tr.fmt = fmt; tr.siz = siz;
+                out.push_back(tr);
+            }
+        }
+    }
+    return true;
+}
+
+// The texel's ARGB, or 0xFFFFFFFF (white, opaque) with no texture.
+uint32_t texel(const TexTri& t, float u, float v) {
+    if (t.img == ~0u) return 0xFFFFFFFFu;
+    const std::vector<uint8_t>& d = *t.d;
+    const int x = ((int(std::floor(u)) % t.tw) + t.tw) % t.tw, y = ((int(std::floor(v)) % t.th) + t.th) % t.th;
+    const size_t i = size_t(y) * t.tw + x;
+    auto palc = [&](uint32_t c) -> uint32_t {
+        const size_t a = size_t(t.pal) + 2 * c;
+        return t.pal != ~0u && a + 1 < d.size() ? rgba16(uint16_t((d[a] << 8) | d[a + 1])) : 0u;
+    };
+    if (t.fmt == 2 && t.siz == 0) { const size_t a = t.img + i / 2; if (a >= d.size()) return 0; return palc((i & 1) ? d[a] & 15 : d[a] >> 4); }
+    if (t.fmt == 2 && t.siz == 1) { const size_t a = t.img + i; if (a >= d.size()) return 0; return palc(d[a]); }
+    if (t.fmt == 0 && t.siz == 2) { const size_t a = t.img + 2 * i; if (a + 1 >= d.size()) return 0; return rgba16(uint16_t((d[a] << 8) | d[a + 1])); }
+    if (t.fmt == 0 && t.siz == 3) { const size_t a = t.img + 4 * i; if (a + 3 >= d.size()) return 0; return (uint32_t(d[a + 3]) << 24) | (uint32_t(d[a]) << 16) | (uint32_t(d[a + 1]) << 8) | d[a + 2]; }
+    return 0xFFFFFFFFu;
+}
+}   // namespace
+
+// A feather cache as the game draws it, for the map: the game's nest model (2140) with its three
+// feathers (1775) standing in it, textured from the player's ROM (user, 3 Dec: the composite of
+// sprites looked bad). variant 0 red, 1 gold, 2 the switching cache: red outside, gold middle.
+// Seen from the side (turned 35 degrees, 25 down), drawn 6x over and box-shrunk to `height`
+// pixels tall, edges cut to solid or clear like the game's sprites. {width, height, ARGB...}.
+bool bt_feather_cache(std::span<const uint8_t> rom, int variant, int height, std::vector<int32_t>& out) {
+    if (rom.empty()) return false;
+    constexpr uint32_t kRed = 0x18C0, kGold = 0;
+    std::vector<uint8_t> nestD, featherD, feather2D;
+    std::vector<TexTri> nest, feathers, feathers2;
+    auto middle = [](float cx) { return cx > -4.0f && cx < 38.0f; };
+    if (!texturedTris(rom, 2140, 0, {}, nestD, nest)) return false;
+    if (variant == 2) {
+        if (!texturedTris(rom, 1775, kRed, [&](float cx) { return !middle(cx); }, featherD, feathers)) return false;
+        if (!texturedTris(rom, 1775, kGold, middle, feather2D, feathers2)) return false;
+    } else if (!texturedTris(rom, 1775, variant == 1 ? kGold : kRed, {}, featherD, feathers)) return false;
+    for (auto& t : nest) t.d = &nestD;
+    for (auto& t : feathers) t.d = &featherD;
+    for (auto& t : feathers2) t.d = &feather2D;
+    std::vector<TexTri> tris;
+    tris.insert(tris.end(), nest.begin(), nest.end());
+    tris.insert(tris.end(), feathers.begin(), feathers.end());
+    tris.insert(tris.end(), feathers2.begin(), feathers2.end());
+    if (tris.empty() || feathers.empty()) return false;
+    const float yaw = 35.0f * 3.14159265f / 180.0f, pitch = 25.0f * 3.14159265f / 180.0f;
+    const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+    auto xf = [&](const float* v) {
+        const float x = v[0] * cy + v[2] * sy, z = -v[0] * sy + v[2] * cy;
+        return std::array<float, 3>{ x, v[1] * cp - z * sp, v[1] * sp + z * cp };
+    };
+    float mnx = 1e30f, mxx = -1e30f, mny = 1e30f, mxy = -1e30f;
+    for (const auto& t : tris) for (int i = 0; i < 3; i++) { const auto q = xf(t.p[i]); mnx = std::min(mnx, q[0]); mxx = std::max(mxx, q[0]); mny = std::min(mny, q[1]); mxy = std::max(mxy, q[1]); }
+    const int H = std::clamp(int(height), 16, 128), ss = 6;
+    if (mxy - mny < 1.0f) return false;
+    const float S = float(H * ss - 2 * ss) / (mxy - mny);
+    const int W = std::max(1, int((mxx - mnx) * S) + 2 * ss), Hp = H * ss;
+    if (W > 8 * Hp) return false;
+    std::vector<uint32_t> img(size_t(W) * Hp, 0u);
+    std::vector<float> zb(size_t(W) * Hp, -1e30f);
+    for (const auto& t : tris) {
+        float q[3][3];
+        for (int i = 0; i < 3; i++) { const auto p = xf(t.p[i]); q[i][0] = (p[0] - mnx) * S + ss; q[i][1] = (mxy - p[1]) * S + ss; q[i][2] = p[2]; }
+        const float den = (q[1][1] - q[2][1]) * (q[0][0] - q[2][0]) + (q[2][0] - q[1][0]) * (q[0][1] - q[2][1]);
+        if (std::fabs(den) < 1e-9f) continue;
+        const int x0 = std::max(0, int(std::min({ q[0][0], q[1][0], q[2][0] }))), x1 = std::min(W - 1, int(std::max({ q[0][0], q[1][0], q[2][0] })) + 1);
+        const int y0 = std::max(0, int(std::min({ q[0][1], q[1][1], q[2][1] }))), y1 = std::min(Hp - 1, int(std::max({ q[0][1], q[1][1], q[2][1] })) + 1);
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                const float X = x + 0.5f, Y = y + 0.5f;
+                const float l1 = ((q[1][1] - q[2][1]) * (X - q[2][0]) + (q[2][0] - q[1][0]) * (Y - q[2][1])) / den;
+                const float l2 = ((q[2][1] - q[0][1]) * (X - q[2][0]) + (q[0][0] - q[2][0]) * (Y - q[2][1])) / den;
+                const float l3 = 1 - l1 - l2;
+                if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+                const float z = l1 * q[0][2] + l2 * q[1][2] + l3 * q[2][2];
+                const size_t i = size_t(y) * W + x;
+                if (z <= zb[i]) continue;
+                const uint32_t tx = texel(t, l1 * t.uv[0][0] + l2 * t.uv[1][0] + l3 * t.uv[2][0], l1 * t.uv[0][1] + l2 * t.uv[1][1] + l3 * t.uv[2][1]);
+                if ((tx >> 24) < 128) continue;
+                uint32_t c = 0xFF000000u;
+                for (int k = 0; k < 3; k++) {
+                    const float shade = l1 * t.col[0][k] + l2 * t.col[1][k] + l3 * t.col[2][k];
+                    const uint32_t tc = (tx >> (16 - 8 * k)) & 255;
+                    c |= uint32_t(std::min(255.0f, tc * shade / 255.0f)) << (16 - 8 * k);
+                }
+                zb[i] = z; img[i] = c;
+            }
+    }
+    const int w = std::max(1, W / ss), h = H;
+    out.assign(size_t(2) + size_t(w) * h, 0);
+    out[0] = w; out[1] = h;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (int yy = 0; yy < ss; yy++)
+                for (int xx = 0; xx < ss; xx++) {
+                    const int sx = x * ss + xx, sy2 = y * ss + yy;
+                    if (sx >= W || sy2 >= Hp) continue;
+                    const uint32_t c = img[size_t(sy2) * W + sx];
+                    if ((c >> 24) == 0) continue;
+                    a++; r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255;
+                }
+            if (a * 100 < uint32_t(ss * ss) * 43) continue;
+            out[2 + size_t(y) * w + x] = int32_t(0xFF000000u | ((r / a) << 16) | ((g / a) << 8) | (b / a));
+        }
+    return true;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeFeatherCache(JNIEnv* env, jclass, jint variant, jint height) try {
+    std::vector<int32_t> out;
+    if (!bt_feather_cache(atlasRom(), int(variant), int(height), out)) return nullptr;
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    if (arr != nullptr) env->SetIntArrayRegion(arr, 0, jsize(out.size()), reinterpret_cast<const jint*>(out.data()));
     return arr;
 } catch (...) {
     return nullptr;

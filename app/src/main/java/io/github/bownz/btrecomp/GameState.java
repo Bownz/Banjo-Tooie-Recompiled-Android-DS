@@ -426,6 +426,7 @@ final class GameState {
     private static native int[] nativeSprite(int index, int frame);
     private static native int[] nativeModelIcon(int asset, int size);
     private static native int[] nativeModelSide(int asset, int height);
+    private static native int[] nativeFeatherCache(int variant, int height);
 
     private static final java.util.HashMap<Integer, android.graphics.Bitmap> sprites = new java.util.HashMap<>();
 
@@ -521,6 +522,44 @@ final class GameState {
                 }
                 if (onReady != null) onReady.run();
             }
+        });
+        return null;
+    }
+
+    private static final java.util.HashMap<Integer, android.graphics.Bitmap> cacheIcons = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, Long> cacheIconTried = new java.util.HashMap<>();
+
+    /**
+     * A feather cache as the game draws it (its nest model with the feather model in it, from the
+     * player's ROM, map_atlas.cpp): variant 0 red, 1 gold, 2 the cache that switches (red and gold).
+     * Made on the icon worker: null until ready, then onReady runs. Tried again after 5 s if it
+     * couldn't be made (no ROM yet).
+     */
+    static android.graphics.Bitmap featherCache(int variant, int height, Runnable onReady) {
+        final int key = variant * 4096 + height;
+        synchronized (cacheIcons) {
+            android.graphics.Bitmap have = cacheIcons.get(key);
+            if (have != null) return have;
+            Long tried = cacheIconTried.get(key);
+            long now = android.os.SystemClock.uptimeMillis();
+            if (tried != null && (tried < 0 || now - tried < 5000)) return null;   // building, or failed just now
+            cacheIconTried.put(key, -1L);
+        }
+        iconWorker.execute(() -> {
+            android.graphics.Bitmap b = null;
+            try {
+                int[] d = nativeFeatherCache(variant, height);
+                if (d != null && d.length > 2 && d[0] > 0 && d[1] > 0 && d.length == 2 + d[0] * d[1]) {
+                    b = android.graphics.Bitmap.createBitmap(d, 2, d[0], d[0], d[1], android.graphics.Bitmap.Config.ARGB_8888);
+                }
+            } catch (UnsatisfiedLinkError | RuntimeException e) {
+                b = null;
+            }
+            synchronized (cacheIcons) {
+                if (b != null) cacheIcons.put(key, b);
+                cacheIconTried.put(key, android.os.SystemClock.uptimeMillis());
+            }
+            if (b != null && onReady != null) onReady.run();
         });
         return null;
     }
