@@ -59,6 +59,7 @@ extern "C" void rt64_android_set_hardware_depth_clip(int enabled);  // rt64-andr
 extern "C" void rt64_android_set_single_shader(int enabled);        // rt64-android.patch
 extern "C" void rt64_android_set_batch_any_texture(int enabled);    // rt64-android.patch
 extern "C" void bt_android_set_live_log(int on);              // android/jni/perf_monitor.cpp
+extern "C" void bt_set_always_detailed(int on);               // src/recomp_api.cpp, 0.9.75
 
 
 namespace {
@@ -784,6 +785,22 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 apply_live_log(std::get<uint32_t>(cur));
             });
+        static EnumOptionVector detail_options = {
+            {0u, "Auto", "Auto"},
+            {1u, "Always Detailed", "Always Detailed"},
+        };
+        graphics_config.add_enum_option(
+            "android_player_detail",
+            "Banjo & Kazooie Detail",
+            "Auto: as on the N64, Banjo and Kazooie switch to a simpler model when the camera is far "
+            "away. Always Detailed: they keep their detailed model at any distance.",
+            detail_options,
+            0u
+        );
+        graphics_config.add_option_change_callback("android_player_detail",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                bt_set_always_detailed(std::get<uint32_t>(cur) == 1u ? 1 : 0);
+            });
         graphics_config.add_enum_option(
             "android_glitch_capture",
             "Glitch Capture",
@@ -925,6 +942,12 @@ void bt::android::after_config_loaded() {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_glitch_capture");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
             glitch_capture.store(*value == 1u);
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_player_detail");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            bt_set_always_detailed(*value == 1u ? 1 : 0);
         }
     }
     {

@@ -1467,8 +1467,29 @@ static int g_bt_measured_rate = 0;
 static uint32_t g_bt_vi_rate = 0;
 static uint32_t g_bt_rate_overrides = 0;
 
+// Video > Banjo & Kazooie Detail (0.9.75). The game draws Banjo and Kazooie with a detailed
+// model (asset 0x62A, 1756 triangles) when the camera is within 800 units and a lighter one
+// (0x62B, 1384) beyond that. The choice comes from a two-entry table in the game's data at
+// 0x80117DD0, 16 bytes each: f32 from-distance, u32, u32 model, u32 (found 3 Dec from the
+// user's marks: camera 924 away -> 0x62B, 636 -> 0x62A; the field at player+0x4D8 switched).
+// Always Detailed moves the second entry's distance (0x80117DE0, 800.0) out to 1e9, after
+// checking both model ids are where expected; Auto puts 800.0 back.
+static std::atomic<bool> g_bt_always_detailed{ false };
+extern "C" void bt_set_always_detailed(int on) { g_bt_always_detailed.store(on != 0); }
+
+static void bt_apply_player_detail(uint8_t* rdram) {
+    constexpr uint32_t kLodTable = 0x80117DD0U;
+    if (read_word(rdram, kLodTable + 0x8U) != 0x62AU || read_word(rdram, kLodTable + 0x18U) != 0x62BU) return;
+    constexpr uint32_t kGameDistance = 0x44480000U;   // 800.0f
+    constexpr uint32_t kFar = 0x4E6E6B28U;            // 1e9f
+    const uint32_t cur = read_word(rdram, kLodTable + 0x10U);
+    const uint32_t want = g_bt_always_detailed.load(std::memory_order_relaxed) ? kFar : kGameDistance;
+    if (cur != want && (cur == kGameDistance || cur == kFar)) write_word(rdram, kLodTable + 0x10U, want);
+}
+
 extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     (void)ctx;
+    bt_apply_player_detail(rdram);
 #if defined(__ANDROID__)
     // The game's own thread (the one building each frame): part of the performance hints, and on
     // the prime core(s) (android/jni/perf_hint.cpp, cpu_layout.cpp; from DK64, 18 Nov).
