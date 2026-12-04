@@ -469,7 +469,7 @@ index d7caa12..bc247dc 100644
                  break;
              }
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 80703c0..20da1f9 100644
+index 80703c0..da8933f 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -9,7 +9,11 @@
@@ -500,7 +500,7 @@ index 80703c0..20da1f9 100644
  // Counts the projection ids RT64 actually saw, bucketed by kind. The point is
  // to distinguish "the game emitted the tags" from "RT64 received them": an
  // append into a display list can return success and still be overwritten by the
-@@ -412,6 +425,151 @@ namespace RT64 {
+@@ -412,6 +425,156 @@ namespace RT64 {
          matchScenes(perspectiveScenes, prevFrame.perspectiveScenes);
          matchScenes(orthographicScenes, prevFrame.orthographicScenes);
  
@@ -532,13 +532,18 @@ index 80703c0..20da1f9 100644
 +
 +                const TransformGroup &g = cw.drawData.transformGroups[cw.drawData.worldTransformGroups[t]];
 +                const uint32_t verts = cw.drawData.worldTransformVertexCount(t);
-+                if ((g.matrixId != G_EX_ID_AUTO) || (verts == 0)) {
++                // 0.9.83: only real models (24+ vertices) and only nearby (40 units). With 300 units
++                // and any vertex count, effects and small sprites sharing a vertex count (4-vertex
++                // quads) were paired with a different one and blended across for a frame: the
++                // user's "split-second graphical issues" (22:54 log: ~10,000 second-chance pairs in
++                // 11 min, up to 1.2 per game frame). The logo it was made for moved 5-12 units.
++                if ((g.matrixId != G_EX_ID_AUTO) || (verts < 24)) {
 +                    continue;
 +                }
 +
 +                const float *cpos = cw.drawData.worldTransforms[t][3];
 +                uint32_t best = UINT32_MAX;
-+                float bestDist = 300.0f * 300.0f;
++                float bestDist = 40.0f * 40.0f;
 +                for (uint32_t q = 0; (q < cm.prevTransformsMapped.size()) && (q < pw.drawData.worldTransformGroups.size()); q++) {
 +                    if (cm.prevTransformsMapped[q]) {
 +                        continue;
@@ -652,7 +657,7 @@ index 80703c0..20da1f9 100644
          if (!workloadsModified.empty()) {
              thread_local std::vector<BufferUploader::Upload> uploads;
              uploads.clear();
-@@ -566,9 +724,35 @@ namespace RT64 {
+@@ -566,9 +729,35 @@ namespace RT64 {
          lookAtCheckSet.clear();
  
          // Traverse the map and fill the set with all the combinations of transforms to check.
@@ -691,7 +696,7 @@ index 80703c0..20da1f9 100644
                  const GameIndices::Projection &curProjIndices = curScene.projections[curIt.second.sceneProjIndex];
                  const Workload &curWorkload = workloadQueue.workloads[curProjIndices.workloadIndex];
                  const FramebufferPair &curFbPair = curWorkload.fbPairs[curProjIndices.fbPairIndex];
-@@ -620,6 +804,9 @@ namespace RT64 {
+@@ -620,6 +809,9 @@ namespace RT64 {
                      lookAtCheckSet.emplace(curLookAtIndex, prevLookAtIndex);
                  }
              }
@@ -701,7 +706,7 @@ index 80703c0..20da1f9 100644
          }
  
          // Compute all the differences between transforms and insert them into a vector that will be sorted according to the differences.
-@@ -629,7 +816,46 @@ namespace RT64 {
+@@ -629,7 +821,46 @@ namespace RT64 {
          const RigidBody *prevRigidBody;
          const hlslpp::float4x4 &firstCurViewProj = firstCurWorkload.drawData.viewProjTransforms[firstCurProj.transformsIndex];
          const hlslpp::float4x4 &firstPrevViewProj = firstPrevWorkload.drawData.viewProjTransforms[firstPrevProj.transformsIndex];
@@ -749,7 +754,7 @@ index 80703c0..20da1f9 100644
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
              prevRigidBody = (firstPrevWorkloadMap != nullptr) ? &firstPrevWorkloadMap->transforms[indices.second].rigidBody : nullptr;
-@@ -781,14 +1007,26 @@ namespace RT64 {
+@@ -781,14 +1012,26 @@ namespace RT64 {
          uint32_t curVertexCount = curWorkload.drawData.worldTransformVertexCount(curTransformIndex);
          uint32_t prevVertexIndex = prevWorkload.drawData.worldTransformVertexIndices[prevTransformIndex];
          uint32_t prevVertexCount = prevWorkload.drawData.worldTransformVertexCount(prevTransformIndex);
@@ -778,7 +783,7 @@ index 80703c0..20da1f9 100644
                  const float *curPosFloatsRef = &curPosFloats[curVertexIndex * 3];
                  const float *prevPosFloatsRef = &prevPosFloats[prevVertexIndex * 3];
                  float *curVelFloatsRef = &curVelFloats[curVertexIndex * 3];
-@@ -845,7 +1083,11 @@ namespace RT64 {
+@@ -845,7 +1088,11 @@ namespace RT64 {
                  matrixIdHash = matrixIdHash * 33 ^ group.matrixId;
  
                  const bool usesIdWithAutoOrdering = (group.matrixId != G_EX_ID_AUTO) && (group.matrixId != G_EX_ID_IGNORE) && (group.ordering == G_EX_ORDER_AUTO);
