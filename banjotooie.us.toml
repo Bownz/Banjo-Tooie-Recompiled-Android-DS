@@ -453,6 +453,14 @@ func = "func_80111154"
 before_vram = 0x8011117C
 text = "ctx->r6 = tooie_camera_turn_speed(ctx->r6);"
 
+# Our own Analog Camera (0.9.86): func_800CA628(viewport, position, rotation) copies the game's
+# final camera into the viewport; at its jr $ra the hook puts our orbit camera there instead,
+# while the game allows the camera to turn.
+[[patches.hook]]
+func = "func_800CA628"
+before_vram = 0x800CA660
+text = "tooie_own_camera(rdram, ctx);"
+
 # func_80098BA8 is the verified player draw wrapper, so its entry and exit
 # bracket exactly the draws belonging to one player. The identity comes from
 # the stable player-state slot, not from draw order.

@@ -6266,6 +6266,7 @@ L_800CA63C:
     }
     // 0x800CA65C: swc1        $f6, 0x14($v1)
     MEM_W(0X14, ctx->r3) = ctx->f6.u32l;
+    tooie_own_camera(rdram, ctx);
     // 0x800CA660: jr          $ra
     return;
 ;}

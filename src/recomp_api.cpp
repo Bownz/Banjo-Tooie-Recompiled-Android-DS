@@ -1467,53 +1467,111 @@ static int g_bt_measured_rate = 0;
 static uint32_t g_bt_vi_rate = 0;
 static uint32_t g_bt_rate_overrides = 0;
 
-// Analog Camera (0.9.85). func_800A4878 (the player's per-frame input) checks C-Left / C-Right
-// at 0x800A4920, but only in states where the camera may turn; there the hook (toml) asks this
-// first. With the right stick pushed sideways it turns the camera through the game's own turn,
-// func_801111D0(camera, degrees) (what C-Left / C-Right call with -45 / +45), by a small angle
-// each game frame, and the button checks are skipped. The camera object is at 0x24($sp)
-// (func_800A4CA8's result). func_801111D0 hands the new direction to func_80112D90 through
-// func_80111154 with a turn speed of 75.0f; tooie_camera_turn_speed raises that for these turns
-// so the camera keeps up with the stick. Found 3 Dec from the C-Left / C-Right code path.
+// Analog Camera, our own camera (0.9.86; 0.9.85 asked the game's camera to turn a little each
+// frame and it fought back: re-aimed, pumped its distance, the user found it bad and asked for
+// our own, as in DK64).
+//
+// The game hands its final camera to the viewport with func_800CA628(viewport, position,
+// rotation): it copies position to viewport+0 and the rotation (pitch, yaw, roll in degrees) to
+// viewport+0x18; the renderer reads them from there (func_800CA8B4 copies them into
+// 0x8012CE98 / 0x8012CEA8 for the model code). The game's camera code calls it (func_8010FC38,
+// func_8010FE14), and so does the player's code (func_800A4338). A hook at its end
+// (tooie_own_camera) replaces what it wrote with our orbit camera, but only in frames where the
+// game would let the camera turn: func_800A4878 reaches its C-Left / C-Right check at
+// 0x800A4920 (tooie_analog_camera) only then, so cutscenes, first person, fixed cameras keep
+// the game's camera.
+//
+// Our camera circles Banjo (0x80136F50): yaw (direction from Banjo to the camera, the game's
+// convention: 0 = +z, 90 = +x) turned by the right stick; distance, height and the height it
+// looks at taken from the game's camera the moment we take over, so there's no jump.
+// Pitch = 360 - the angle down. Found 3 Dec.
 #ifdef __ANDROID__
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
 #endif
-static std::atomic<uint32_t> g_bt_camera_speed_bits{ 0 };
+static uint32_t g_bt_cam_frame = 0;          // game frames (tooie_rt64_begin_frame)
+static uint32_t g_bt_cam_allowed_frame = 0;  // the last frame the game allowed the camera to turn
+static uint32_t g_bt_cam_turn_frame = ~0U;   // the frame the stick last turned the yaw
+static bool g_bt_cam_active = false;
+static float g_bt_cam_yaw = 0.0f, g_bt_cam_horiz = 600.0f, g_bt_cam_height = 300.0f, g_bt_cam_look = 150.0f;
+
+static float bt_cam_f32(uint8_t* rdram, uint32_t addr) {
+    const uint32_t w = MEM_W(0, (int32_t)addr);
+    float f;
+    std::memcpy(&f, &w, sizeof f);
+    return f;
+}
+static void bt_cam_set_f32(uint8_t* rdram, uint32_t addr, float f) {
+    uint32_t w;
+    std::memcpy(&w, &f, sizeof w);
+    MEM_W(0, (int32_t)addr) = w;
+}
 
 extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram; (void)ctx;
 #ifdef __ANDROID__
     float x = 0.0f, y = 0.0f;
     int sensitivity = 3;
     if (!bt_analog_camera_stick(&x, &y, &sensitivity)) return 0;
+    g_bt_cam_allowed_frame = g_bt_cam_frame;
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     float dt = std::chrono::duration<float>(now - last).count();
     last = now;
     dt = std::clamp(dt, 1.0f / 60.0f, 1.0f / 15.0f);
-    if (std::fabs(x) < 0.02f) return 0;   // the face buttons' C-Left / C-Right still step
-    const float maxDegPerSec = 60.0f + 40.0f * float(std::clamp(sensitivity, 1, 5));   // 100..260, 180 at 3
-    const float degrees = x * maxDegPerSec * dt;
-    const uint32_t camera = MEM_W(0x24, ctx->r29);
-    if ((camera & 0xFF800000U) != 0x80000000U) return 0;
-    const float speed = std::max(75.0f, 2.0f * maxDegPerSec * std::fabs(x));
-    uint32_t speedBits = 0, degBits = 0;
-    std::memcpy(&speedBits, &speed, sizeof speedBits);
-    std::memcpy(&degBits, &degrees, sizeof degBits);
-    g_bt_camera_speed_bits.store(speedBits, std::memory_order_relaxed);
-    ctx->r4 = S32(camera);
-    ctx->r5 = S32(degBits);
-    func_801111D0(rdram, ctx);
-    g_bt_camera_speed_bits.store(0, std::memory_order_relaxed);
-    return 1;
+    if (g_bt_cam_active && std::fabs(x) >= 0.02f && g_bt_cam_turn_frame != g_bt_cam_frame) {
+        g_bt_cam_turn_frame = g_bt_cam_frame;
+        const float maxDegPerSec = 60.0f + 40.0f * float(std::clamp(sensitivity, 1, 5));   // 100..260, 180 at 3
+        g_bt_cam_yaw = std::fmod(g_bt_cam_yaw + x * maxDegPerSec * dt + 360.0f, 360.0f);
+    }
+#endif
+    return 0;   // the face buttons' C-Left / C-Right are still checked (the stick no longer makes them)
+}
+
+extern "C" void tooie_own_camera(uint8_t* rdram, recomp_context* ctx) {
+#ifdef __ANDROID__
+    if (!bt_analog_camera_stick(nullptr, nullptr, nullptr)) {
+        g_bt_cam_active = false;
+        return;
+    }
+    // Allowed this game frame or the one before (the setter can run before the player's input).
+    if (g_bt_cam_frame - g_bt_cam_allowed_frame > 1U) {
+        g_bt_cam_active = false;
+        return;
+    }
+    const uint32_t vp = uint32_t(ctx->r3) - 12U;   // func_800CA628's $v1 has walked 3 floats on
+    if ((vp & 0xFF800000U) != 0x80000000U) return;
+    const float bx = bt_cam_f32(rdram, 0x80136F50U), by = bt_cam_f32(rdram, 0x80136F54U), bz = bt_cam_f32(rdram, 0x80136F58U);
+    if (!std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)) return;
+    constexpr float kDeg = 3.14159265f / 180.0f;
+    if (!g_bt_cam_active) {
+        // Take over from where the game's camera is now.
+        const float cx = bt_cam_f32(rdram, vp), cy = bt_cam_f32(rdram, vp + 4), cz = bt_cam_f32(rdram, vp + 8);
+        const float pitch = bt_cam_f32(rdram, vp + 0x18);
+        const float dx = cx - bx, dz = cz - bz;
+        const float horiz = std::sqrt(dx * dx + dz * dz);
+        if (!std::isfinite(horiz) || horiz < 50.0f || horiz > 5000.0f) return;
+        float down = 360.0f - pitch;
+        if (down > 180.0f) down -= 360.0f;
+        g_bt_cam_yaw = std::fmod(std::atan2(dx, dz) / kDeg + 360.0f, 360.0f);
+        g_bt_cam_horiz = horiz;
+        g_bt_cam_height = cy - by;
+        g_bt_cam_look = g_bt_cam_height - horiz * std::tan(down * kDeg);
+        g_bt_cam_active = true;
+    }
+    const float s = std::sin(g_bt_cam_yaw * kDeg), c = std::cos(g_bt_cam_yaw * kDeg);
+    bt_cam_set_f32(rdram, vp, bx + s * g_bt_cam_horiz);
+    bt_cam_set_f32(rdram, vp + 4, by + g_bt_cam_height);
+    bt_cam_set_f32(rdram, vp + 8, bz + c * g_bt_cam_horiz);
+    const float down = std::atan2(g_bt_cam_height - g_bt_cam_look, g_bt_cam_horiz) / kDeg;
+    bt_cam_set_f32(rdram, vp + 0x18, std::fmod(360.0f - down + 360.0f, 360.0f));
+    bt_cam_set_f32(rdram, vp + 0x1C, g_bt_cam_yaw);
 #else
     (void)rdram; (void)ctx;
-    return 0;
 #endif
 }
 
 extern "C" uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits) {
-    const uint32_t mine = g_bt_camera_speed_bits.load(std::memory_order_relaxed);
-    return mine != 0 ? mine : game_speed_bits;
+    return game_speed_bits;   // 0.9.85's faster turn; unused since our own camera (0.9.86)
 }
 
 // Video > Banjo & Kazooie Detail (0.9.75). The game draws Banjo and Kazooie with a detailed
@@ -1538,6 +1596,7 @@ static void bt_apply_player_detail(uint8_t* rdram) {
 
 extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     (void)ctx;
+    ++g_bt_cam_frame;
     bt_apply_player_detail(rdram);
 #if defined(__ANDROID__)
     // The game's own thread (the one building each frame): part of the performance hints, and on

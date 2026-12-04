@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -939,9 +940,11 @@ int main(int argc, char** argv) {
             // it), except up and down, which stay C-Up and C-Down.
             if (ok && player == 0 && buttons != nullptr) {
                 float sx = 0.0f, sy = 0.0f;
-                if (bt_analog_camera_stick(&sx, &sy, nullptr)) {
-                    if (sy < -0.5f) *buttons |= 0x0008;   // C-Up
-                    if (sy > 0.5f) *buttons |= 0x0004;    // C-Down
+                // Only a firm, mostly vertical push (0.9.86: turning with the stick drifting up
+                // dropped into first person in the user's video).
+                if (bt_analog_camera_stick(&sx, &sy, nullptr) && std::fabs(sy) > 0.75f && std::fabs(sy) > 2.0f * std::fabs(sx)) {
+                    if (sy < 0.0f) *buttons |= 0x0008;   // C-Up
+                    else *buttons |= 0x0004;             // C-Down
                 }
             }
             if (ok && player == 0 && buttons != nullptr) {

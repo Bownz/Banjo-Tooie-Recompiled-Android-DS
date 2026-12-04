@@ -97,6 +97,9 @@ int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx);
 // The camera's turn speed for that turn (func_80111154 passes 75.0f): faster while the stick
 // is pushed further. Takes and returns the float's bits.
 uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits);
+// Our own Analog Camera (0.9.86): at the end of func_800CA628 (the viewport's position and
+// rotation setter), replaces what the game wrote with our orbit camera while it's allowed.
+void tooie_own_camera(uint8_t* rdram, recomp_context* ctx);
 
 // TEMPORARY: report every indirect dispatch with the host caller, so a
 // `Failed to find function at <vram>` can be attributed to the generated
