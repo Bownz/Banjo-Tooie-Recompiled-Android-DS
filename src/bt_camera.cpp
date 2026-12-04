@@ -44,8 +44,14 @@ constexpr float kPi = 3.14159265f;
 constexpr float kDeg = kPi / 180.0f;
 constexpr float kS = 6.0f;                     // Tooie units per DK64 unit
 constexpr float kLowest = 6.0f * kS;           // the lowest the camera goes: just above the ground
-constexpr float kUsualHeight = 55.0f * kS;     // the usual height above the framed ground
-constexpr float kTop = 250.0f * kS;            // the highest (nearly over Banjo)
+// 0.9.91 (user, 4 Dec: "the distance from the camera just doesn't seem right or consistent"):
+// the camera keeps one distance from the point it looks at, and the stick's up/down moves it
+// round an arc (an angle above that point), instead of DK64's height-decides-the-distance.
+constexpr float kDistance = 950.0f;            // eye to focus: the game's usual camera (~900 out, ~360 up)
+constexpr float kUsualElev = 15.0f;            // degrees above the focus (the game's usual)
+constexpr float kTopElev = 72.0f;              // the highest: nearly over Banjo
+constexpr float kFloatLowElev = -40.0f;        // swimming/flying: this far below him
+constexpr float kClosest = 0.35f;              // on the ground, down further comes in to this
 constexpr float kFocusUp = 20.0f * kS;         // the focus: this far above the framed ground
 constexpr float kHeadUp = 20.0f * kS;          // traces start at Banjo's head
 
@@ -94,6 +100,12 @@ float deadzone(float v) {
     return 0.0f;
 }
 
+// The lowest angle that keeps the camera kLowest above the framed ground at distance d.
+float min_elev(float d) {
+    const float sn = clampf((kLowest - kFocusUp) / std::max(d, 1.0f), -0.94f, 0.94f);
+    return std::asin(sn) / kDeg;
+}
+
 // ---- the level's collision --------------------------------------------------------------------
 // The area's collision list (see bt-android-map.md; android/jni/map_render.cpp reads the same):
 // the map model's header is at *0x801285BC, its vertex list at model + header[0x10]; the
@@ -113,6 +125,7 @@ struct Tri {
 
 struct Collision {
     uint32_t key = 0;
+    uint32_t generation = 0;     // goes up when the area's collision changes (a new area)
     std::vector<Tri> tris;
     std::vector<std::vector<int>> cells;
     std::vector<uint32_t> stamp;
@@ -147,6 +160,7 @@ struct Collision {
         for (uint32_t o = 0; o < 0x18; o += 4) k = (k ^ u32(rdram, col + o)) * 16777619u;
         if (k == key) return;
         key = k;
+        ++generation;
         tris.clear();
         cells.clear();
         w = h = 0;
@@ -303,14 +317,18 @@ bool g_recenter_request = false;
 
 float g_yaw = 0.0f;              // direction from Banjo to the camera (0 = +z, 90 = +x)
 float g_yaw_vel = 0.0f, g_tilt_vel = 0.0f;
-float g_height = kUsualHeight;   // above the framed ground (below 0: under Banjo, floating only)
-float g_distance = 900.0f;       // the usual horizontal distance (from the game's camera)
+float g_elev = kUsualElev;       // the camera's angle above the focus (degrees)
+float g_close = 1.0f;            // on the ground, how far in it's come (kClosest .. 1)
+float g_base = kDistance;        // eye to focus; starts at the game's in a new area, eases to kDistance
+bool g_base_hold = false;        // a new area's starting view: kept until Banjo moves or the stick is used
+uint32_t g_seen_generation = 0;
+bool g_area_fresh = true;        // a new area: start from the game's camera
 float g_reach = 1.0f;            // how far out along the line the camera is
 int g_blocked_frames = 0;
 float g_idle = 0.0f;
 bool g_recentering = false, g_follow_strong = false;
 int g_recenter_step = 0;
-float g_recenter_from = 0.0f, g_recenter_turn = 0.0f, g_recenter_height = 0.0f;
+float g_recenter_from = 0.0f, g_recenter_turn = 0.0f, g_recenter_elev = 0.0f, g_recenter_close = 1.0f;
 bool g_stick_locked = false;     // Z + right stick made C buttons: ignore it until it's centred
 
 bool g_focus_valid = false;
@@ -318,8 +336,7 @@ float g_focus[3] = {};
 float g_ground_y = 0.0f, g_frame_y = 0.0f, g_frame_speed = 0.0f;
 int g_air_frames = 0;
 bool g_floating = false;
-float g_lead = 0.0f, g_pull = 0.0f, g_run_tilt = 0.0f, g_slope = 0.0f;
-float g_last_floor = 0.0f;
+float g_lead = 0.0f;
 
 float g_banjo_last[3] = {};
 bool g_banjo_last_valid = false;
@@ -365,6 +382,7 @@ void game_view(const float eye[3], float yaw, float pitch, const float banjo[3],
 
 // Once a game frame: input, framing, placement, collision.
 void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float gameYaw, float gamePitch, bool active) {
+    (void)gamePitch;
     const auto now = std::chrono::steady_clock::now();
     float dt = g_time_valid ? std::chrono::duration<float>(now - g_last_time).count() : 1.0f / 30.0f;
     g_last_time = now;
@@ -383,29 +401,43 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
             g_heading = wrap360(std::atan2(mx, mz) / kDeg);
             g_heading_valid = true;
         }
-        if (moved > 1500.0f) {   // a warp: start the view again
+        if (moved > 1500.0f) {   // a warp: start the view again, from the game's camera
             g_focus_valid = false;
             g_eye_valid = false;
+            g_area_fresh = true;
         }
     }
     std::memcpy(g_banjo_last, banjo, sizeof g_banjo_last);
     g_banjo_last_valid = true;
 
-    // Taking over after the game's camera was in charge for a while (a cutscene, a new area,
-    // first person...): start from where the game's camera is, so walking forward goes where the
-    // game meant and the hand-over blend has little to do. A short gap (a jump, a quick move the
-    // game keeps the camera for) keeps everything as it was.
-    if (active && !g_active) {
-        if (!g_set_up || g_frame - g_active_frame > 60u) {
-            const float dx = gameEye[0] - banjo[0], dz = gameEye[2] - banjo[2];
-            const float horiz = std::sqrt(dx * dx + dz * dz);
-            if (horiz > 50.0f) g_yaw = wrap360(std::atan2(dx, dz) / kDeg);
-            else g_yaw = gameYaw;
-            g_distance = clampf(horiz, 600.0f, 1100.0f);
-            if (!g_set_up) g_height = kUsualHeight;
-            g_set_up = true;
-            reset_view();
-        }
+    // A new area (its collision changed, or Banjo warped): start where the game's own camera
+    // starts there (user, 4 Dec), with no blend, and keep that view until Banjo moves or the stick
+    // is used; then the distance eases to the usual one.
+    if (g_col.generation != g_seen_generation) {
+        g_seen_generation = g_col.generation;
+        g_area_fresh = true;
+    }
+    if (active && (g_area_fresh || !g_set_up)) {
+        const float dx = gameEye[0] - banjo[0], dz = gameEye[2] - banjo[2];
+        const float horiz = std::sqrt(dx * dx + dz * dz);
+        g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
+        // The game's eye as seen from our focus point (Banjo's feet + kFocusUp).
+        const float up = gameEye[1] - (banjo[1] + kFocusUp);
+        g_base = clampf(std::sqrt(horiz * horiz + up * up), 300.0f, 2500.0f);
+        g_elev = clampf(std::atan2(up, std::max(horiz, 1.0f)) / kDeg, kFloatLowElev, kTopElev);
+        g_close = 1.0f;
+        g_base_hold = true;
+        g_area_fresh = false;
+        g_set_up = true;
+        reset_view();
+        g_weight = 1.0f;
+    } else if (active && !g_active && g_frame - g_active_frame > 60u) {
+        // Back after a cutscene or first person in the same area: turned the way the game's
+        // camera faces, at the player's own angle and distance.
+        const float dx = gameEye[0] - banjo[0], dz = gameEye[2] - banjo[2];
+        const float horiz = std::sqrt(dx * dx + dz * dz);
+        g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
+        reset_view();
     }
     g_active = active;
     if (active) g_active_frame = g_frame;
@@ -441,7 +473,8 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_recenter_step = 0;
         g_recenter_from = g_yaw;
         g_recenter_turn = wrap180(behind_yaw(gameYaw) - g_yaw);
-        g_recenter_height = g_height;
+        g_recenter_elev = g_elev;
+        g_recenter_close = g_close;
     }
     g_recenter_request = false;
     if (sx != 0.0f) {
@@ -453,11 +486,12 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     }
     const float diff = wrap180(behind_yaw(gameYaw) - g_yaw);
     if (g_recentering) {
-        // Like Odyssey's recenter: a short ease-in-out (~0.4 s) behind Banjo, at the usual height.
+        // Like Odyssey's recenter: a short ease-in-out (~0.4 s) behind Banjo, at the usual angle.
         g_recenter_step++;
         const float e = smooth(float(g_recenter_step) / 12.0f);
         g_yaw = g_recenter_from + g_recenter_turn * e;
-        g_height = g_recenter_height + (kUsualHeight - g_recenter_height) * e;
+        g_elev = g_recenter_elev + (kUsualElev - g_recenter_elev) * e;
+        g_close = g_recenter_close + (1.0f - g_recenter_close) * e;
         g_yaw_vel = g_tilt_vel = 0.0f;
         yawStep = 0.0f;
         if (g_recenter_step >= 12) g_recentering = false;
@@ -469,34 +503,47 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         // Gentle follow while running; never while running towards the camera.
         const float follow = clampf(g_speed / 900.0f, 0.0f, 1.0f);
         if (follow > 0.05f && std::fabs(diff) < 120.0f) yawStep += diff * 0.008f * follow * dt60;
-        // ...and slowly back to the usual height (on the ground only).
+        // ...and slowly back to the usual angle and distance (on the ground only).
         if (g_idle > 110.0f && grounded_view && follow > 0.2f) {
-            g_height += (kUsualHeight - g_height) * 0.006f * follow * dt60;
+            g_elev += (kUsualElev - g_elev) * 0.006f * follow * dt60;
+            g_close += (1.0f - g_close) * 0.006f * follow * dt60;
         }
     }
     g_yaw = wrap360(g_yaw + yawStep);
 
-    // Tilting: up raises the camera, down lowers it (stick y is +1 for down).
-    const float tiltPerTick = float(sensitivity + 1) * kS;
+    // Tilting: up swings the camera up round Banjo, down swings it down (stick y is +1 for
+    // down); at the ground, down further brings it in along the ground, and up first takes it
+    // back out. The distance stays the same everywhere else.
+    const float tiltPerTick = (30.0f + 20.0f * float(sensitivity)) / 60.0f;   // 90 deg/s at 3
     g_tilt_vel += (-curve(sy) * tiltPerTick - g_tilt_vel) * (sy == 0.0f ? blend * 0.35f : blend * 0.7f);
-    if (sy == 0.0f && std::fabs(g_tilt_vel) < 0.3f) g_tilt_vel = 0.0f;
+    if (sy == 0.0f && std::fabs(g_tilt_vel) < 0.01f) g_tilt_vel = 0.0f;
     float tilt = g_tilt_vel * dt60;
-    // Resistance near the ends, like Odyssey.
-    if (tilt < 0.0f && g_height < 70.0f * kS && !g_floating) {
-        const float r = clampf((g_height - kLowest) / (70.0f * kS - kLowest), 0.0f, 1.0f);
-        tilt *= 0.12f + 0.88f * smooth(r);
-    } else if (tilt > 0.0f && g_height > kTop - 60.0f * kS) {
-        const float r = clampf((kTop - g_height) / (60.0f * kS), 0.0f, 1.0f);
-        tilt *= 0.12f + 0.88f * smooth(r);
+    if (tilt > 0.0f && g_elev > kTopElev - 12.0f) {   // slows near the top, like Odyssey
+        tilt *= 0.12f + 0.88f * smooth((kTopElev - g_elev) / 12.0f);
     }
-    if (!g_recentering) {
-        const float lowest = g_floating ? -150.0f * kS : kLowest;
+    if (!g_recentering && tilt != 0.0f) {
+        const float lowest = g_floating ? kFloatLowElev : min_elev(g_base * g_close);
         if (tilt < 0.0f) {
-            g_height = (g_height + tilt < lowest) ? std::min(g_height, lowest) : g_height + tilt;
+            if (g_elev + tilt > lowest) {
+                g_elev += tilt;
+            } else if (!g_floating) {
+                // On the ground: in along it (about as fast as the swing).
+                g_close = std::max(kClosest, g_close * std::exp2(tilt / 45.0f));
+                g_elev = min_elev(g_base * g_close);
+            } else {
+                g_elev = lowest;
+            }
+        } else if (g_close < 0.999f) {
+            g_close = std::min(1.0f, g_close * std::exp2(tilt / 45.0f));
+            g_elev = std::max(g_elev, min_elev(g_base * g_close));
         } else {
-            g_height = clampf(g_height + tilt, -150.0f * kS, kTop);
+            g_elev = std::min(g_elev + tilt, kTopElev);
         }
     }
+    // A new area's view holds until Banjo moves or the stick is used; then the distance eases to
+    // the usual one (over about a second).
+    if (g_base_hold && (sx != 0.0f || sy != 0.0f || g_speed > 150.0f)) g_base_hold = false;
+    if (!g_base_hold) g_base += (kDistance - g_base) * clampf(0.05f * dt60, 0.0f, 1.0f);
 
     // ---- framing: the ground Banjo stands on ----
     const float kongY = banjo[1];
@@ -506,7 +553,10 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     if (!haveFloor) floorY = kongY;
     g_air_frames = onGround ? 0 : g_air_frames + 1;
     g_floating = g_air_frames > 45;
-    if (!g_floating && g_height < kLowest) g_height += (kLowest - g_height) * 0.15f;   // landed: back up
+    if (!g_floating) {   // landed: back above the ground
+        const float lowest = min_elev(g_base * g_close);
+        if (g_elev < lowest) g_elev += (lowest - g_elev) * 0.15f;
+    }
     if (!g_focus_valid || g_floating) {
         g_ground_y = kongY;
     } else if (g_air_frames == 0) {
@@ -571,39 +621,12 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_focus[2] += ((banjo[2] + hz * g_lead) - g_focus[2]) * 0.35f;
     }
 
-    // ---- where the camera wants to be ----
-    // High, a little further out (and over the top it comes in over Banjo); tilted down towards
-    // the ground it comes in closer and closer, down to just above the ground near him.
-    float distance;
-    if (g_height >= 40.0f * kS) {
-        distance = g_distance * (0.85f + 0.3f * clampf((g_height - 40.0f * kS) / (160.0f * kS), 0.0f, 1.0f));
-        distance *= 1.0f - 0.65f * smooth((g_height - 150.0f * kS) / (100.0f * kS));
-    } else if (g_floating) {
-        distance = g_distance * 0.85f;
-    } else {
-        const float r = clampf((g_height - kLowest) / (40.0f * kS - kLowest), 0.0f, 1.0f);
-        distance = g_distance * (0.45f + 0.40f * smooth(r));
-    }
-    // Running: pulls out a little at speed; rises running downhill, drops running uphill.
-    {
-        float wantPull = 0.0f, wantTilt = 0.0f;
-        if (g_air_frames == 0 && g_speed > 300.0f) {
-            wantPull = 0.08f * clampf((g_speed - 600.0f) / 600.0f, 0.0f, 1.0f);
-            const float moved = g_speed * dt;
-            if (moved > 3.0f && moved < 240.0f && haveFloor) {
-                g_slope += (clampf((floorY - g_last_floor) / moved, -1.0f, 1.0f) - g_slope) * 0.1f;
-            }
-            wantTilt = clampf(g_slope < 0.0f ? -g_slope * 50.0f * kS : -g_slope * 24.0f * kS, -12.0f * kS, 25.0f * kS);
-        } else {
-            g_slope *= 0.9f;
-        }
-        g_last_floor = floorY;
-        g_pull += (wantPull - g_pull) * 0.03f;
-        g_run_tilt += (wantTilt - g_run_tilt) * 0.03f;
-        distance *= 1.0f + g_pull;
-    }
+    // ---- where the camera wants to be: on its arc round the focus ----
+    const float radius = g_base * g_close;
+    const float horizD = radius * std::cos(g_elev * kDeg);
     const float sy0 = std::sin(g_yaw * kDeg), cy0 = std::cos(g_yaw * kDeg);
-    const float want[3] = { g_focus[0] + sy0 * distance, g_frame_y + g_height + g_run_tilt, g_focus[2] + cy0 * distance };
+    const float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(g_elev * kDeg),
+                            g_focus[2] + cy0 * horizD };
 
     // ---- collision: traced from Banjo's head out; blocked, it comes in at once (a little short
     // of the surface), and eases back out once it's been clear for a moment ----
