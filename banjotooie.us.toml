@@ -438,6 +438,21 @@ func = "func_800A73F4"
 before_vram = 0x800A73F4
 text = "tooie_rt64_begin_frame(rdram, ctx);"
 
+# Analog Camera (0.9.85). func_800A4878 checks C-Left / C-Right (bainput_should_rotate_camera_*)
+# at 0x800A4920, only in states where the camera may turn, with the camera at 0x24($sp). The
+# hook turns it from the right stick instead (func_801111D0, the game's own +/-45 degree turn,
+# by a small angle each frame) and skips the button checks. func_80111154 then sets the turn
+# with speed 75.0f (a2, 0x80111178): the second hook raises it while the stick turns.
+[[patches.hook]]
+func = "func_800A4878"
+before_vram = 0x800A4920
+text = "if (tooie_analog_camera(rdram, ctx)) goto L_800A4960;"
+
+[[patches.hook]]
+func = "func_80111154"
+before_vram = 0x8011117C
+text = "ctx->r6 = tooie_camera_turn_speed(ctx->r6);"
+
 # func_80098BA8 is the verified player draw wrapper, so its entry and exit
 # bracket exactly the draws belonging to one player. The identity comes from
 # the stable player-state slot, not from draw order.

@@ -90,6 +90,14 @@ void tooie_rt64_tag_projection(uint8_t* rdram, recomp_context* ctx,
                                uint32_t kind, uint32_t cursor_address);
 void tooie_dump(uint8_t* rdram, uint32_t addr);
 
+// Analog Camera (0.9.85): the right stick turns the camera through the game's own C-Left /
+// C-Right turn (func_801111D0), every frame, where func_800A4878 would check those buttons.
+// Returns 1 when it turned the camera (the C-button checks are then skipped).
+int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx);
+// The camera's turn speed for that turn (func_80111154 passes 75.0f): faster while the stick
+// is pushed further. Takes and returns the float's bits.
+uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits);
+
 // TEMPORARY: report every indirect dispatch with the host caller, so a
 // `Failed to find function at <vram>` can be attributed to the generated
 // function that made the call. Callers are symbolized against the linker map.

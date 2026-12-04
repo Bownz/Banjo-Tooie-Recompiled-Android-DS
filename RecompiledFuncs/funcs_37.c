@@ -20191,6 +20191,7 @@ RECOMP_FUNC void func_80111154(uint8_t* rdram, recomp_context* ctx) {
     ctx->r4 = MEM_W(ctx->r29, 0X20);
     // 0x80111178: lui         $a2, 0x4296
     ctx->r6 = S32(0X4296 << 16);
+    ctx->r6 = tooie_camera_turn_speed(ctx->r6);
     // 0x8011117C: jal         0x80112D90
     // 0x80111180: addiu       $a3, $zero, 0x2
     ctx->r7 = ADD32(0, 0X2);

@@ -1467,6 +1467,55 @@ static int g_bt_measured_rate = 0;
 static uint32_t g_bt_vi_rate = 0;
 static uint32_t g_bt_rate_overrides = 0;
 
+// Analog Camera (0.9.85). func_800A4878 (the player's per-frame input) checks C-Left / C-Right
+// at 0x800A4920, but only in states where the camera may turn; there the hook (toml) asks this
+// first. With the right stick pushed sideways it turns the camera through the game's own turn,
+// func_801111D0(camera, degrees) (what C-Left / C-Right call with -45 / +45), by a small angle
+// each game frame, and the button checks are skipped. The camera object is at 0x24($sp)
+// (func_800A4CA8's result). func_801111D0 hands the new direction to func_80112D90 through
+// func_80111154 with a turn speed of 75.0f; tooie_camera_turn_speed raises that for these turns
+// so the camera keeps up with the stick. Found 3 Dec from the C-Left / C-Right code path.
+#ifdef __ANDROID__
+extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
+#endif
+static std::atomic<uint32_t> g_bt_camera_speed_bits{ 0 };
+
+extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
+#ifdef __ANDROID__
+    float x = 0.0f, y = 0.0f;
+    int sensitivity = 3;
+    if (!bt_analog_camera_stick(&x, &y, &sensitivity)) return 0;
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - last).count();
+    last = now;
+    dt = std::clamp(dt, 1.0f / 60.0f, 1.0f / 15.0f);
+    if (std::fabs(x) < 0.02f) return 0;   // the face buttons' C-Left / C-Right still step
+    const float maxDegPerSec = 60.0f + 40.0f * float(std::clamp(sensitivity, 1, 5));   // 100..260, 180 at 3
+    const float degrees = x * maxDegPerSec * dt;
+    const uint32_t camera = MEM_W(0x24, ctx->r29);
+    if ((camera & 0xFF800000U) != 0x80000000U) return 0;
+    const float speed = std::max(75.0f, 2.0f * maxDegPerSec * std::fabs(x));
+    uint32_t speedBits = 0, degBits = 0;
+    std::memcpy(&speedBits, &speed, sizeof speedBits);
+    std::memcpy(&degBits, &degrees, sizeof degBits);
+    g_bt_camera_speed_bits.store(speedBits, std::memory_order_relaxed);
+    ctx->r4 = S32(camera);
+    ctx->r5 = S32(degBits);
+    func_801111D0(rdram, ctx);
+    g_bt_camera_speed_bits.store(0, std::memory_order_relaxed);
+    return 1;
+#else
+    (void)rdram; (void)ctx;
+    return 0;
+#endif
+}
+
+extern "C" uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits) {
+    const uint32_t mine = g_bt_camera_speed_bits.load(std::memory_order_relaxed);
+    return mine != 0 ? mine : game_speed_bits;
+}
+
 // Video > Banjo & Kazooie Detail (0.9.75). The game draws Banjo and Kazooie with a detailed
 // model (asset 0x62A, 1756 triangles) when the camera is within 800 units and a lighter one
 // (0x62B, 1384) beyond that. The choice comes from a two-entry table in the game's data at

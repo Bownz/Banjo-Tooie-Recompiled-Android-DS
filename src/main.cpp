@@ -52,6 +52,7 @@
 #include "librecomp/mods.hpp"
 #ifdef __ANDROID__
 extern "C" void bt_android_note_n64_buttons(uint16_t buttons);   // android/jni/touch_controller.cpp
+extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
 #endif
 #include "librecomp/rsp.hpp"
 
@@ -934,6 +935,15 @@ int main(int argc, char** argv) {
         // buttons while Z is held (android/jni/touch_controller.cpp).
         .get_input = [](int player, uint16_t* buttons, float* x, float* y) {
             const bool ok = recompinput::profiles::get_n64_input(player, buttons, x, y);
+            // Analog Camera (0.9.85): the right stick no longer makes C buttons (the camera uses
+            // it), except up and down, which stay C-Up and C-Down.
+            if (ok && player == 0 && buttons != nullptr) {
+                float sx = 0.0f, sy = 0.0f;
+                if (bt_analog_camera_stick(&sx, &sy, nullptr)) {
+                    if (sy < -0.5f) *buttons |= 0x0008;   // C-Up
+                    if (sy > 0.5f) *buttons |= 0x0004;    // C-Down
+                }
+            }
             if (ok && player == 0 && buttons != nullptr) {
                 bt_android_note_n64_buttons(*buttons);
             }

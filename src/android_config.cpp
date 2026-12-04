@@ -25,6 +25,7 @@
 #include "recompinput/input_mapping.h"
 #include "recompinput/profiles.h"
 #include "recompinput/recompinput.h"
+#include "recompinput/input_state.h"
 #include "recompui/config.h"
 #include "recompui/recompui.h"
 #include "ultramodern/config.hpp"
@@ -96,6 +97,9 @@ namespace {
     std::atomic<int> map_style{ 2 };   // Bottom Screen Map Style: 0 Atlas, 1 Classic, 2 Illustrated
     std::atomic<int> map_background{ 0 };   // Map Background: 0 Parchment, 1 Plain
     std::atomic<bool> map_layers{ true };   // Map Layers: Auto (lower floors cut in) or Off
+    std::atomic<bool> analog_camera{ true };     // Analog Camera (0.9.85): the right stick turns the camera
+    std::atomic<int> camera_sensitivity{ 3 };    // 1..5
+    std::atomic<bool> camera_invert_x{ false };
     std::atomic<bool> glitch_capture{ false };   // Video > Glitch Capture (GlitchReporter.java)
 
     std::filesystem::path config_file(const char* name) {
@@ -289,6 +293,49 @@ namespace {
         config.add_option_change_callback("android_map_layers",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 map_layers.store(std::get<uint32_t>(cur) == 1u);
+                save_touch_config(context);
+            });
+        config.add_enum_option(
+            "android_analog_camera",
+            "Analog Camera",
+            "On: the right stick turns the camera smoothly, as far and as fast as you push it, where "
+            "the game lets the camera turn (like DK64's modern camera). Up and down on the stick stay "
+            "C-Up and C-Down. Off: the right stick is the C buttons, and the camera turns in the "
+            "game's own steps.",
+            on_off,
+            1u
+        );
+        config.add_option_change_callback("android_analog_camera",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                analog_camera.store(std::get<uint32_t>(cur) == 1u);
+                recompinput::set_right_analog_suppressed(std::get<uint32_t>(cur) == 1u);
+                save_touch_config(context);
+            });
+        static EnumOptionVector sensitivity_options = {
+            {1u, "1", "1"}, {2u, "2", "2"}, {3u, "3", "3"}, {4u, "4", "4"}, {5u, "5", "5"},
+        };
+        config.add_enum_option(
+            "android_camera_sensitivity",
+            "Camera Speed",
+            "How fast the Analog Camera turns with the stick pushed all the way.",
+            sensitivity_options,
+            3u
+        );
+        config.add_option_change_callback("android_camera_sensitivity",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                camera_sensitivity.store(int(std::get<uint32_t>(cur)));
+                save_touch_config(context);
+            });
+        config.add_enum_option(
+            "android_camera_invert",
+            "Invert Camera",
+            "Turns the Analog Camera the other way round.",
+            on_off,
+            0u
+        );
+        config.add_option_change_callback("android_camera_invert",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                camera_invert_x.store(std::get<uint32_t>(cur) == 1u);
                 save_touch_config(context);
             });
         config.add_enum_option(
@@ -844,6 +891,10 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         configure,
         option(g, gopts::joystick_deadzone),
         option(g, gopts::rumble_strength),
+        header("Camera"),
+        option(t, "android_analog_camera"),
+        option(t, "android_camera_sensitivity"),
+        option(t, "android_camera_invert"),
         header("Touch"),
         option(t, "android_touch_controls"),
         edit_touch,
@@ -944,6 +995,9 @@ void bt::android::after_config_loaded() {
             glitch_capture.store(*value == 1u);
         }
     }
+    // Analog Camera: the right stick stops being the C buttons while it's on (the callback keeps
+    // this in step when the setting changes).
+    recompinput::set_right_analog_suppressed(analog_camera.load());
     {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_player_detail");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
@@ -1084,4 +1138,19 @@ Java_io_github_bownz_btrecomp_GameState_nativeBottomSettings(JNIEnv*, jclass) {
     const int buttons = bottom_buttons.load();
     return (buttons != 0 ? 1 : 0) | (cutscene_dim.load() ? 2 : 0) | (show_fps.load() ? 4 : 0) | (buttons == 2 ? 8 : 0) | (bottom_map.load() ? 0 : 16) | (map_style.load() == 1 ? 32 : 0) | (map_background.load() == 1 ? 64 : 0) | (map_style.load() == 2 ? 128 : 0)
         | (map_layers.load() ? 0 : 256) | (glitch_capture.load() ? 512 : 0);
+}
+
+
+// Analog Camera (0.9.85; src/recomp_api.cpp tooie_analog_camera, and the C-Up / C-Down kept in
+// src/main.cpp). The right stick's sideways push, -1..1 (deadzone applied; inverted if asked),
+// and the camera speed setting 1..5. Returns 0 while the Analog Camera is off.
+extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity) {
+    if (!analog_camera.load()) return 0;
+    float sx = 0.0f, sy = 0.0f;
+    recompinput::get_right_analog(0, &sx, &sy);
+    if (camera_invert_x.load()) sx = -sx;
+    if (x != nullptr) *x = sx;
+    if (y != nullptr) *y = sy;
+    if (sensitivity != nullptr) *sensitivity = camera_sensitivity.load();
+    return 1;
 }

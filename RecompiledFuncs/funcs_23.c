@@ -19698,6 +19698,7 @@ L_800A4900:
     // 0x800A491C: lw          $ra, 0x1C($sp)
     ctx->r31 = MEM_W(ctx->r29, 0X1C);
 L_800A4920:
+    if (tooie_analog_camera(rdram, ctx)) goto L_800A4960;
     // 0x800A4920: jal         0x80097B70
     // 0x800A4924: or          $a0, $s0, $zero
     ctx->r4 = ctx->r16 | 0;
