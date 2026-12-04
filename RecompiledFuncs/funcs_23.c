@@ -19609,6 +19609,7 @@ L_800A48B8:
     after_2:
     // 0x800A48C0: beq         $v0, $zero, L_800A48F8
     if (ctx->r2 == 0) {
+        tooie_camera_gate(1);
         // 0x800A48C4: nop
     
             goto L_800A48F8;
@@ -19625,6 +19626,7 @@ L_800A48B8:
     after_3:
     // 0x800A48D0: bne         $v0, $zero, L_800A48F8
     if (ctx->r2 != 0) {
+        tooie_camera_gate(2);
         // 0x800A48D4: nop
     
             goto L_800A48F8;
@@ -19641,6 +19643,7 @@ L_800A48B8:
     after_4:
     // 0x800A48E0: beq         $v0, $zero, L_800A48F8
     if (ctx->r2 == 0) {
+        tooie_camera_gate(3);
         // 0x800A48E4: nop
     
             goto L_800A48F8;
@@ -19658,6 +19661,7 @@ L_800A48B8:
             goto L_800A4900;
     }
     // 0x800A48F4: nop
+    tooie_camera_gate(4);
 
 L_800A48F8:
     // 0x800A48F8: b           L_800A4964

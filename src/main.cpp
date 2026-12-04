@@ -772,20 +772,47 @@ void initialize_launcher_menu(recompui::LauncherMenu* menu) {
 #ifdef __ANDROID__
 static std::atomic<bool> g_bt_stick_is_buttons{ false };
 
-// Analog Camera on and Z held: the right stick gives the C buttons (Z + C moves).
+// Analog Camera on and Z held: the right stick gives the C buttons for Z + C moves, but only
+// for a quick push (0.9.90, user 4 Dec: in Talon Trot or Wonderwing, where Z stays held, the
+// camera should be the stick's again):
+//  - pushed within 0.35 s of pressing Z, it's the C button until it's let go;
+//  - pushed again within 0.35 s of letting go, the C button again (rapid egg firing);
+//  - otherwise, with Z still held, it's the camera.
+// Pushed already when Z goes down, it stays the camera.
 static void bt_android_z_stick_buttons(uint16_t* buttons) {
     constexpr uint16_t kZ = 0x2000, kCUp = 0x0008, kCDown = 0x0004, kCLeft = 0x0002, kCRight = 0x0001;
-    bool on = false;
-    if ((*buttons & kZ) != 0 && bt_analog_camera_stick(nullptr, nullptr, nullptr)) {
-        float x = 0.0f, y = 0.0f;
-        recompinput::get_right_analog(0, &x, &y);
-        on = true;
-        if (std::fabs(x) >= 0.5f || std::fabs(y) >= 0.5f) {
-            if (std::fabs(x) > std::fabs(y)) *buttons |= x > 0.0f ? kCRight : kCLeft;
-            else *buttons |= y > 0.0f ? kCDown : kCUp;
-        }
+    constexpr uint32_t kWindowMs = 350;
+    static bool zWas = false, cActive = false;
+    static uint32_t windowUntil = 0;
+    const uint32_t now = SDL_GetTicks();
+    if ((*buttons & kZ) == 0 || !bt_analog_camera_stick(nullptr, nullptr, nullptr)) {
+        zWas = cActive = false;
+        windowUntil = 0;
+        g_bt_stick_is_buttons.store(false);
+        return;
     }
-    g_bt_stick_is_buttons.store(on);
+    float x = 0.0f, y = 0.0f;
+    recompinput::get_right_analog(0, &x, &y);
+    const bool pushed = std::fabs(x) >= 0.5f || std::fabs(y) >= 0.5f;
+    const bool centred = std::hypot(x, y) < 0.3f;
+    if (!zWas) {
+        zWas = true;
+        windowUntil = centred ? now + kWindowMs : 0;
+    }
+    if (cActive) {
+        if (centred) {
+            cActive = false;
+            windowUntil = now + kWindowMs;
+        }
+    } else if (pushed && int32_t(windowUntil - now) > 0) {
+        cActive = true;
+    }
+    if (cActive) {
+        if (std::fabs(x) > std::fabs(y)) *buttons |= x > 0.0f ? kCRight : kCLeft;
+        else *buttons |= y > 0.0f ? kCDown : kCUp;
+    }
+    // The camera leaves the stick alone while it's (or may become) the C buttons.
+    g_bt_stick_is_buttons.store(cActive || int32_t(windowUntil - now) > 0);
 }
 
 extern "C" int bt_right_stick_is_buttons(void) {

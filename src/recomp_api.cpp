@@ -1489,6 +1489,7 @@ static uint32_t g_bt_rate_overrides = 0;
 extern "C" void bt_camera_new_frame(void);
 extern "C" void bt_camera_allowed(void);
 extern "C" void bt_camera_recenter(void);
+extern "C" void bt_camera_gate(int which);
 extern "C" void bt_camera_place(uint8_t* rdram, uint32_t vp);
 
 extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
@@ -1502,6 +1503,10 @@ extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram; (void)ctx;
     bt_camera_recenter();
+}
+
+extern "C" void tooie_camera_gate(int which) {
+    bt_camera_gate(which);
 }
 
 extern "C" void tooie_own_camera(uint8_t* rdram, recomp_context* ctx) {

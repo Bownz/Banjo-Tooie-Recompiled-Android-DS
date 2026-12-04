@@ -102,6 +102,11 @@ uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits);
 void tooie_own_camera(uint8_t* rdram, recomp_context* ctx);
 // The game's centre-camera button, about to turn its camera behind Banjo (0.9.89).
 void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx);
+// Diagnostics (0.9.90): which of func_800A4878's checks kept the camera from turning this frame
+// (1 func_800A4D40, 2 func_8009CC68, 3 func_800F65D0, 4 the byte at (player+0x38)+0x3B).
+// Inserted by hand in RecompiledFuncs/funcs_23.c (not in banjotooie.us.toml: they sit inside
+// branch bodies).
+void tooie_camera_gate(int which);
 
 // TEMPORARY: report every indirect dispatch with the host caller, so a
 // `Failed to find function at <vram>` can be attributed to the generated

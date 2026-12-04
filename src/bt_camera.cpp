@@ -650,7 +650,22 @@ extern "C" void bt_camera_new_frame(void) {
 
 // func_800A4878 reached its camera-turn check: the game would let the camera turn this frame.
 extern "C" void bt_camera_allowed(void) {
+    if (g_frame - g_allowed_frame > 1u) {
+        __android_log_print(ANDROID_LOG_INFO, "BTCamera", "camera free (frame %u)", g_frame);
+    }
     g_allowed_frame = g_frame;
+}
+
+// Which of func_800A4878's checks kept the camera from turning (logged when it changes), to
+// find the moves the game locks the camera in.
+extern "C" void bt_camera_gate(int which) {
+    static int last = -1;
+    static uint32_t lastFrame = 0;
+    if (which != last || g_frame - lastFrame > 300u) {
+        __android_log_print(ANDROID_LOG_INFO, "BTCamera", "camera locked by check %d (frame %u)", which, g_frame);
+        last = which;
+        lastFrame = g_frame;
+    }
 }
 
 // The game's centre-camera button (func_800A4878 at 0x800A4910): swing behind Banjo.
@@ -717,6 +732,7 @@ extern "C" void bt_camera_place(uint8_t* rdram, uint32_t vp) {
 extern "C" void bt_camera_new_frame(void) {}
 extern "C" void bt_camera_allowed(void) {}
 extern "C" void bt_camera_recenter(void) {}
+extern "C" void bt_camera_gate(int) {}
 extern "C" void bt_camera_place(uint8_t*, uint32_t) {}
 
 #endif
