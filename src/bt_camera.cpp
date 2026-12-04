@@ -54,6 +54,7 @@ constexpr float kFloatLowElev = -40.0f;        // swimming/flying: this far belo
 constexpr float kClosest = 0.35f;              // on the ground, down further comes in to this
 constexpr float kFocusUp = 20.0f * kS;         // the focus: this far above the framed ground
 constexpr float kHeadUp = 20.0f * kS;          // traces start at Banjo's head
+constexpr float kCamRoom = 55.0f;              // the camera keeps this clear of surfaces (near plane ~35-42)
 
 // ---- guest memory ---------------------------------------------------------------------------
 inline bool in_ram(uint32_t a, uint32_t n = 4) {
@@ -256,6 +257,81 @@ struct Collision {
         }
         if (found) out = best;
         return found;
+    }
+
+    // Moves p out of every surface within r of it (a few passes); true if it moved.
+    bool pushOut(float p[3], float r) {
+        if (!ready()) return false;
+        bool moved = false;
+        for (int pass = 0; pass < 3; pass++) {
+            int a, b, c, d;
+            cellRange(p[0] - r, p[0] + r, p[2] - r, p[2] + r, a, b, c, d);
+            if (++stampNow == 0) {
+                std::fill(stamp.begin(), stamp.end(), 0u);
+                stampNow = 1;
+            }
+            float push[3] = { 0.0f, 0.0f, 0.0f };
+            float deepest = 0.0f;
+            for (int z = c; z <= d; z++) {
+                for (int x = a; x <= b; x++) {
+                    for (int t : cells[size_t(z) * w + x]) {
+                        if (stamp[t] == stampNow) continue;
+                        stamp[t] = stampNow;
+                        const Tri& tr = tris[t];
+                        if (p[0] < tr.lo[0] - r || p[0] > tr.hi[0] + r || p[1] < tr.lo[1] - r || p[1] > tr.hi[1] + r ||
+                            p[2] < tr.lo[2] - r || p[2] > tr.hi[2] + r) continue;
+                        float q[3];
+                        closest(tr, p, q);
+                        const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (dist >= r || dist < 1e-3f) continue;
+                        const float k = (r - dist) / dist;
+                        // The deepest surface's push, plus the others' along what's left.
+                        if (r - dist > deepest) deepest = r - dist;
+                        push[0] += dx * k;
+                        push[1] += dy * k;
+                        push[2] += dz * k;
+                    }
+                }
+            }
+            const float len = std::sqrt(push[0] * push[0] + push[1] * push[1] + push[2] * push[2]);
+            if (len < 0.5f) break;
+            const float scale = len > deepest ? deepest / len : 1.0f;   // never more than the deepest
+            for (int i = 0; i < 3; i++) p[i] += push[i] * scale;
+            moved = true;
+        }
+        return moved;
+    }
+
+    // The closest point of triangle tr to p (Ericson, Real-Time Collision Detection 5.1.5).
+    static void closest(const Tri& tr, const float p[3], float out[3]) {
+        const float* a = tr.v0;
+        const float ab[3] = { tr.e1[0], tr.e1[1], tr.e1[2] }, ac[3] = { tr.e2[0], tr.e2[1], tr.e2[2] };
+        auto dot = [](const float* u, const float* v) { return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]; };
+        auto at = [&](float v, float w) {
+            for (int i = 0; i < 3; i++) out[i] = a[i] + ab[i] * v + ac[i] * w;
+        };
+        const float ap[3] = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+        const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+        if (d1 <= 0.0f && d2 <= 0.0f) { at(0, 0); return; }
+        const float bp[3] = { ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2] };
+        const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+        if (d3 >= 0.0f && d4 <= d3) { at(1, 0); return; }
+        const float vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) { at(d1 / (d1 - d3), 0); return; }
+        const float cp[3] = { ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2] };
+        const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+        if (d6 >= 0.0f && d5 <= d6) { at(0, 1); return; }
+        const float vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) { at(0, d2 / (d2 - d6)); return; }
+        const float va = d3 * d6 - d5 * d4;
+        if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+            const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            at(1.0f - w, w);
+            return;
+        }
+        const float den = 1.0f / (va + vb + vc);
+        at(vb * den, vc * den);
     }
 
     // The first surface on the segment p -> q: its fraction along it, or 2 when it's clear.
@@ -633,24 +709,34 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     const float start[3] = { banjo[0], kongY + kHeadUp, banjo[2] };
     const float line[3] = { want[0] - start[0], want[1] - start[1], want[2] - start[2] };
     const float length = std::max(1.0f, std::sqrt(line[0] * line[0] + line[1] * line[1] + line[2] * line[2]));
+    // (0.9.92: kept kCamRoom short of the surface and never past it; 0.9.91 allowed it to end
+    // up 6 units past, inside the hedge tunnels of Jinjo Village, user's glitch 1, 4 Dec.)
     float reach = 1.0f;
     const float hit = g_col.trace(start, want);
-    if (hit <= 1.0f) reach = hit - 30.0f / length;
+    if (hit <= 1.0f) reach = hit - kCamRoom / length;
     reach = clampf(reach, 40.0f / length, 1.0f);
     if (reach < g_reach - 0.001f) {
         g_blocked_frames = 0;
-        g_reach += (reach - g_reach) * 0.5f;
-        g_reach = std::min(g_reach, reach + 36.0f / length);
+        g_reach = reach;
     } else {
         g_blocked_frames++;
         if (g_blocked_frames > 8) g_reach += (reach - g_reach) * 0.06f;
     }
     float cam[3] = { start[0] + line[0] * g_reach, start[1] + line[1] * g_reach, start[2] + line[2] * g_reach };
-    // A floor or slope under the camera keeps it at least kLowest above.
+    // A floor or slope under the camera keeps it at least kLowest above, unless lifting it would
+    // take it through something (0.9.92: 0.9.91 also counted a ceiling just above the camera as
+    // a floor and lifted it through the roof of a hedge tunnel).
     {
         float fy;
-        if (g_col.floorBelow(cam[0], cam[1] + 60.0f, cam[2], fy) && cam[1] < fy + kLowest) cam[1] = fy + kLowest;
+        if (g_col.floorBelow(cam[0], cam[1], cam[2], fy) && cam[1] < fy + kLowest) {
+            const float up[3] = { cam[0], fy + kLowest, cam[2] };
+            if (g_col.trace(cam, up) > 1.0f) cam[1] = up[1];
+        }
     }
+    // Keep kCamRoom clear of every surface round it, so the near plane can't cut into a wall
+    // the line from Banjo only grazed, a tunnel roof or a house's eaves (0.9.92: glitches 1 and
+    // 2 showed the camera inside the hedge and inside the tree house).
+    if (g_col.pushOut(cam, kCamRoom)) g_blocked_frames = 0;
 
     // A final light smoothing, off when a wall pushes the camera in and for big jumps.
     if (!g_eye_valid || g_blocked_frames == 0 || std::fabs(cam[0] - g_eye[0]) > 600.0f ||
