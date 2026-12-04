@@ -3,8 +3,8 @@
 // there was a camera that handles like Super Mario Odyssey's; this follows it closely:
 //  - the right stick turns and tilts with a short acceleration and a soft centre (fine control
 //    near the middle of the stick, full speed at the edge), and coasts to a stop;
-//  - tilting moves the camera's HEIGHT: up raises it over Banjo (further out, then coming in
-//    over him), down lowers it, and near the ground it comes in closer and closer, down to just
+//  - tilting moves the camera's HEIGHT, the Odyssey way round (0.9.93): down raises it over
+//    Banjo, up lowers it, and near the ground it comes in closer and closer, down to just
 //    above the ground near Banjo, looking up; it slows near both ends;
 //  - the view frames the ground Banjo stands on: jumping doesn't move it, high jumps lift it by
 //    half, landing on a ledge eases the whole view up; swimming, flying and long falls follow;
@@ -587,11 +587,12 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     }
     g_yaw = wrap360(g_yaw + yawStep);
 
-    // Tilting: up swings the camera up round Banjo, down swings it down (stick y is +1 for
-    // down); at the ground, down further brings it in along the ground, and up first takes it
-    // back out. The distance stays the same everywhere else.
+    // Tilting, Odyssey's way round (0.9.93): stick up looks up, so the camera swings DOWN round
+    // Banjo; stick down looks down, so it swings up over him (stick y is +1 for down). At the
+    // ground, up further brings it in along the ground, and down first takes it back out. The
+    // distance stays the same everywhere else. (0.9.88-0.9.92 had it the other way round.)
     const float tiltPerTick = (30.0f + 20.0f * float(sensitivity)) / 60.0f;   // 90 deg/s at 3
-    g_tilt_vel += (-curve(sy) * tiltPerTick - g_tilt_vel) * (sy == 0.0f ? blend * 0.35f : blend * 0.7f);
+    g_tilt_vel += (curve(sy) * tiltPerTick - g_tilt_vel) * (sy == 0.0f ? blend * 0.35f : blend * 0.7f);
     if (sy == 0.0f && std::fabs(g_tilt_vel) < 0.01f) g_tilt_vel = 0.0f;
     float tilt = g_tilt_vel * dt60;
     if (tilt > 0.0f && g_elev > kTopElev - 12.0f) {   // slows near the top, like Odyssey
