@@ -37,9 +37,9 @@ final class GlitchReporter {
     private static final String TAG = "BTGlitch";
     static final String[] LABELS = { "Flash", "Texture", "Jitter", "Geometry", "Map" };
 
-    private static final int RING = 30;            // 3 s at 10 a second
-    private static final int RING_WIDTH = 480;
-    private static final long PERIOD_MS = 100;
+    private static final int RING = 90;            // 3 s at 30 a second (0.9.84; 10 a second missed one-frame flashes)
+    private static final int RING_WIDTH = 400;
+    private static final long PERIOD_MS = 33;
 
     private static HandlerThread thread;
     private static Handler worker;

@@ -217,7 +217,10 @@ public class BTActivity extends SDLActivity
     }
 
     // Both stick buttons pressed together on a controller: a glitch report (GlitchReporter).
+    // The button pressed second isn't passed to the game (0.9.84: the right stick's press is C-Up
+    // in the Modern preset, so the user's report dropped into first person).
     private boolean thumbL, thumbR;
+    private int swallowUp = -1;
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
@@ -229,7 +232,14 @@ public class BTActivity extends SDLActivity
                 if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) thumbL = down; else thumbR = down;
                 if (!was && thumbL && thumbR && event.getRepeatCount() == 0) {
                     GlitchReporter.report(this, "both sticks pressed");
+                    swallowUp = code;
+                    return true;
                 }
+                if (!down && code == swallowUp) {
+                    swallowUp = -1;
+                    return true;
+                }
+                if (down && code == swallowUp) return true;   // key repeat while held
             }
         }
         return super.dispatchKeyEvent(event);
