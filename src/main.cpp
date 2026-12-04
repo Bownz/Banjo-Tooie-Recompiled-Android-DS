@@ -936,17 +936,8 @@ int main(int argc, char** argv) {
         // buttons while Z is held (android/jni/touch_controller.cpp).
         .get_input = [](int player, uint16_t* buttons, float* x, float* y) {
             const bool ok = recompinput::profiles::get_n64_input(player, buttons, x, y);
-            // Analog Camera (0.9.85): the right stick no longer makes C buttons (the camera uses
-            // it), except up and down, which stay C-Up and C-Down.
-            if (ok && player == 0 && buttons != nullptr) {
-                float sx = 0.0f, sy = 0.0f;
-                // Only a firm, mostly vertical push (0.9.86: turning with the stick drifting up
-                // dropped into first person in the user's video).
-                if (bt_analog_camera_stick(&sx, &sy, nullptr) && std::fabs(sy) > 0.75f && std::fabs(sy) > 2.0f * std::fabs(sx)) {
-                    if (sy < 0.0f) *buttons |= 0x0008;   // C-Up
-                    else *buttons |= 0x0004;             // C-Down
-                }
-            }
+            // Analog Camera: the right stick makes no C buttons while it's on; up and down zoom
+            // our camera (0.9.87; up was C-Up and dropped into first person, user 4 Dec).
             if (ok && player == 0 && buttons != nullptr) {
                 bt_android_note_n64_buttons(*buttons);
             }

@@ -1493,6 +1493,7 @@ static uint32_t g_bt_cam_allowed_frame = 0;  // the last frame the game allowed 
 static uint32_t g_bt_cam_turn_frame = ~0U;   // the frame the stick last turned the yaw
 static bool g_bt_cam_active = false;
 static float g_bt_cam_yaw = 0.0f, g_bt_cam_horiz = 600.0f, g_bt_cam_height = 300.0f, g_bt_cam_look = 150.0f;
+static float g_bt_cam_zoom = 1.0f;   // stick up/down (0.9.87): 0.45 (close) .. 1.8 (far) of the taken-over distance
 
 static float bt_cam_f32(uint8_t* rdram, uint32_t addr) {
     const uint32_t w = MEM_W(0, (int32_t)addr);
@@ -1522,6 +1523,11 @@ extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
         g_bt_cam_turn_frame = g_bt_cam_frame;
         const float maxDegPerSec = 60.0f + 40.0f * float(std::clamp(sensitivity, 1, 5));   // 100..260, 180 at 3
         g_bt_cam_yaw = std::fmod(g_bt_cam_yaw + x * maxDegPerSec * dt + 360.0f, 360.0f);
+    }
+    // Up brings the camera in, down takes it out (like DK64's analog camera), about a doubling
+    // per second at full push. y is +1 for down.
+    if (g_bt_cam_active && std::fabs(y) >= 0.2f) {
+        g_bt_cam_zoom = std::clamp(g_bt_cam_zoom * std::exp2(y * dt), 0.45f, 1.8f);
     }
 #endif
     return 0;   // the face buttons' C-Left / C-Right are still checked (the stick no longer makes them)
@@ -1558,11 +1564,14 @@ extern "C" void tooie_own_camera(uint8_t* rdram, recomp_context* ctx) {
         g_bt_cam_look = g_bt_cam_height - horiz * std::tan(down * kDeg);
         g_bt_cam_active = true;
     }
+    // Zoom: the camera moves along its line to the point it looks at, keeping the angle.
+    const float horiz = g_bt_cam_horiz * g_bt_cam_zoom;
+    const float height = g_bt_cam_look + (g_bt_cam_height - g_bt_cam_look) * g_bt_cam_zoom;
     const float s = std::sin(g_bt_cam_yaw * kDeg), c = std::cos(g_bt_cam_yaw * kDeg);
-    bt_cam_set_f32(rdram, vp, bx + s * g_bt_cam_horiz);
-    bt_cam_set_f32(rdram, vp + 4, by + g_bt_cam_height);
-    bt_cam_set_f32(rdram, vp + 8, bz + c * g_bt_cam_horiz);
-    const float down = std::atan2(g_bt_cam_height - g_bt_cam_look, g_bt_cam_horiz) / kDeg;
+    bt_cam_set_f32(rdram, vp, bx + s * horiz);
+    bt_cam_set_f32(rdram, vp + 4, by + height);
+    bt_cam_set_f32(rdram, vp + 8, bz + c * horiz);
+    const float down = std::atan2(height - g_bt_cam_look, horiz) / kDeg;
     bt_cam_set_f32(rdram, vp + 0x18, std::fmod(360.0f - down + 360.0f, 360.0f));
     bt_cam_set_f32(rdram, vp + 0x1C, g_bt_cam_yaw);
 #else
