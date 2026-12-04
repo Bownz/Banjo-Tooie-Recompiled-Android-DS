@@ -1,6 +1,5 @@
 package io.github.bownz.btrecomp;
 
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -152,11 +151,11 @@ final class GlitchReporter {
     }
 
     /** A report: see the class comment. Returns its number, or 0 (one already just now). */
-    static int report(Activity activity, String how) {
+    static int report(Context context, String how) {
         final long now = SystemClock.uptimeMillis();
         if (now - lastReportAt < 1500) return 0;
         lastReportAt = now;
-        final Context app = activity.getApplicationContext();
+        final Context app = context.getApplicationContext();
         File base = app.getExternalFilesDir(null);
         if (base == null) return 0;
         final File root = new File(base, "glitch");

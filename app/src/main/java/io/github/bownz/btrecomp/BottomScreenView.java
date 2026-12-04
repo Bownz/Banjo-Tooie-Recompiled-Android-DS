@@ -3825,13 +3825,9 @@ public final class BottomScreenView extends View {
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (glitchRect.contains(x, y)) {
-                android.content.Context ctx = getContext();
-                while (ctx instanceof android.content.ContextWrapper && !(ctx instanceof android.app.Activity)) {
-                    ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
-                }
-                if (ctx instanceof android.app.Activity) {
-                    GlitchReporter.report((android.app.Activity) ctx, "bottom screen button");
-                }
+                // The bottom screen lives in a Presentation, whose context isn't the Activity: the
+                // 0.9.70 button looked for one and so never reported (user's 22:54 log, 3 Dec).
+                GlitchReporter.report(getContext(), "bottom screen button");
                 glitchFlashAt = SystemClock.uptimeMillis();
                 Haptics.tap(this);
                 invalidate();
