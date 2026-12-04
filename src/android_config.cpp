@@ -299,8 +299,8 @@ namespace {
             "android_analog_camera",
             "Analog Camera",
             "On: the right stick turns the camera smoothly, as far and as fast as you push it, where "
-            "the game lets the camera turn (like DK64's modern camera); up and down bring it closer or "
-            "take it further away. Off: the right stick is the C buttons, and the camera turns in "
+            "the game lets the camera turn (like DK64's modern camera); up raises it over Banjo, down "
+            "lowers it to the ground and then brings it in close. Off: the right stick is the C buttons, and the camera turns in "
             "the game's own steps.",
             on_off,
             1u

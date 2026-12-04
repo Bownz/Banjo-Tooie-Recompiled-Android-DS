@@ -1492,8 +1492,22 @@ static uint32_t g_bt_cam_frame = 0;          // game frames (tooie_rt64_begin_fr
 static uint32_t g_bt_cam_allowed_frame = 0;  // the last frame the game allowed the camera to turn
 static uint32_t g_bt_cam_turn_frame = ~0U;   // the frame the stick last turned the yaw
 static bool g_bt_cam_active = false;
-static float g_bt_cam_yaw = 0.0f, g_bt_cam_horiz = 600.0f, g_bt_cam_height = 300.0f, g_bt_cam_look = 150.0f;
-static float g_bt_cam_zoom = 1.0f;   // stick up/down (0.9.87): 0.45 (close) .. 1.8 (far) of the taken-over distance
+static uint32_t g_bt_cam_last_frame = 0;     // the last frame our camera was in charge
+static float g_bt_cam_yaw = 0.0f, g_bt_cam_look = 150.0f;
+// Stick up/down (0.9.88, like DK64): the camera swings up and over Banjo, or down to the ground;
+// pushing down further once it's on the ground brings it in close, looking up at him.
+// elev = the camera's angle above the point it looks at; dist = its distance from that point.
+static float g_bt_cam_elev = 20.0f, g_bt_cam_dist = 600.0f, g_bt_cam_dist0 = 600.0f;
+static constexpr float kBtCamGround = 15.0f;     // the lowest the camera goes, above Banjo's feet
+static constexpr float kBtCamTop = 82.0f;        // the highest, nearly straight down
+static constexpr float kBtCamClosest = 0.3f;     // of the taken-over distance, on the ground
+
+// The lowest angle that keeps the camera kBtCamGround above Banjo's feet at distance d.
+static float bt_cam_min_elev(float d) {
+    constexpr float kDeg = 3.14159265f / 180.0f;
+    const float s = std::clamp((kBtCamGround - g_bt_cam_look) / std::max(d, 1.0f), -0.94f, 0.94f);
+    return std::asin(s) / kDeg;   // at most about 70 degrees below
+}
 
 static float bt_cam_f32(uint8_t* rdram, uint32_t addr) {
     const uint32_t w = MEM_W(0, (int32_t)addr);
@@ -1519,15 +1533,32 @@ extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
     float dt = std::chrono::duration<float>(now - last).count();
     last = now;
     dt = std::clamp(dt, 1.0f / 60.0f, 1.0f / 15.0f);
-    if (g_bt_cam_active && std::fabs(x) >= 0.02f && g_bt_cam_turn_frame != g_bt_cam_frame) {
-        g_bt_cam_turn_frame = g_bt_cam_frame;
+    // Once a game frame (this can run more than once in one).
+    const bool fresh = g_bt_cam_turn_frame != g_bt_cam_frame;
+    g_bt_cam_turn_frame = g_bt_cam_frame;
+    if (g_bt_cam_active && fresh && std::fabs(x) >= 0.02f) {
         const float maxDegPerSec = 60.0f + 40.0f * float(std::clamp(sensitivity, 1, 5));   // 100..260, 180 at 3
         g_bt_cam_yaw = std::fmod(g_bt_cam_yaw + x * maxDegPerSec * dt + 360.0f, 360.0f);
     }
-    // Up brings the camera in, down takes it out (like DK64's analog camera), about a doubling
-    // per second at full push. y is +1 for down.
-    if (g_bt_cam_active && std::fabs(y) >= 0.2f) {
-        g_bt_cam_zoom = std::clamp(g_bt_cam_zoom * std::exp2(y * dt), 0.45f, 1.8f);
+    // Up swings the camera up over Banjo, down swings it down to the ground; down further on the
+    // ground brings it in close (and up first takes it back out). y is +1 for down.
+    if (g_bt_cam_active && fresh && std::fabs(y) >= 0.15f) {
+        const float degPerSec = 30.0f + 20.0f * float(std::clamp(sensitivity, 1, 5));   // 50..130, 90 at 3
+        const float push = std::fabs(y);
+        if (y > 0.0f) {
+            const float lowest = bt_cam_min_elev(g_bt_cam_dist);
+            if (g_bt_cam_elev - degPerSec * push * dt > lowest) {
+                g_bt_cam_elev -= degPerSec * push * dt;
+            } else {
+                g_bt_cam_dist = std::max(g_bt_cam_dist * std::exp2(-1.2f * push * dt), g_bt_cam_dist0 * kBtCamClosest);
+                g_bt_cam_elev = bt_cam_min_elev(g_bt_cam_dist);
+            }
+        } else if (g_bt_cam_dist < g_bt_cam_dist0 - 0.5f) {
+            g_bt_cam_dist = std::min(g_bt_cam_dist * std::exp2(1.2f * push * dt), g_bt_cam_dist0);
+            g_bt_cam_elev = bt_cam_min_elev(g_bt_cam_dist);
+        } else {
+            g_bt_cam_elev = std::min(g_bt_cam_elev + degPerSec * push * dt, kBtCamTop);
+        }
     }
 #endif
     return 0;   // the face buttons' C-Left / C-Right are still checked (the stick no longer makes them)
@@ -1559,20 +1590,24 @@ extern "C" void tooie_own_camera(uint8_t* rdram, recomp_context* ctx) {
         float down = 360.0f - pitch;
         if (down > 180.0f) down -= 360.0f;
         g_bt_cam_yaw = std::fmod(std::atan2(dx, dz) / kDeg + 360.0f, 360.0f);
-        g_bt_cam_horiz = horiz;
-        g_bt_cam_height = cy - by;
-        g_bt_cam_look = g_bt_cam_height - horiz * std::tan(down * kDeg);
+        // Back within 2 s (a jump, a short animation): keep the height and distance the player chose.
+        if (g_bt_cam_frame - g_bt_cam_last_frame > 60U) {
+            const float height = cy - by;
+            g_bt_cam_look = height - horiz * std::tan(down * kDeg);
+            g_bt_cam_dist0 = std::sqrt(horiz * horiz + (height - g_bt_cam_look) * (height - g_bt_cam_look));
+            g_bt_cam_dist = g_bt_cam_dist0;
+            g_bt_cam_elev = std::clamp(std::atan2(height - g_bt_cam_look, horiz) / kDeg, bt_cam_min_elev(g_bt_cam_dist), kBtCamTop);
+        }
         g_bt_cam_active = true;
     }
-    // Zoom: the camera moves along its line to the point it looks at, keeping the angle.
-    const float horiz = g_bt_cam_horiz * g_bt_cam_zoom;
-    const float height = g_bt_cam_look + (g_bt_cam_height - g_bt_cam_look) * g_bt_cam_zoom;
+    g_bt_cam_last_frame = g_bt_cam_frame;
+    const float horiz = g_bt_cam_dist * std::cos(g_bt_cam_elev * kDeg);
+    const float height = g_bt_cam_look + g_bt_cam_dist * std::sin(g_bt_cam_elev * kDeg);
     const float s = std::sin(g_bt_cam_yaw * kDeg), c = std::cos(g_bt_cam_yaw * kDeg);
     bt_cam_set_f32(rdram, vp, bx + s * horiz);
     bt_cam_set_f32(rdram, vp + 4, by + height);
     bt_cam_set_f32(rdram, vp + 8, bz + c * horiz);
-    const float down = std::atan2(height - g_bt_cam_look, horiz) / kDeg;
-    bt_cam_set_f32(rdram, vp + 0x18, std::fmod(360.0f - down + 360.0f, 360.0f));
+    bt_cam_set_f32(rdram, vp + 0x18, std::fmod(360.0f - g_bt_cam_elev + 360.0f, 360.0f));
     bt_cam_set_f32(rdram, vp + 0x1C, g_bt_cam_yaw);
 #else
     (void)rdram; (void)ctx;
