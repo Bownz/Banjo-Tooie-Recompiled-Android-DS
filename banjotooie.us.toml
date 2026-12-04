@@ -448,6 +448,13 @@ func = "func_800A4878"
 before_vram = 0x800A4920
 text = "if (tooie_analog_camera(rdram, ctx)) goto L_800A4960;"
 
+# The game's centre-camera button (func_800A4878 turns its camera behind Banjo with
+# func_80110EFC(camera, 2) here): the Analog Camera swings behind him too (0.9.89).
+[[patches.hook]]
+func = "func_800A4878"
+before_vram = 0x800A4910
+text = "tooie_camera_recenter(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_80111154"
 before_vram = 0x8011117C

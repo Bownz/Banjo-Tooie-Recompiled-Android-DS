@@ -100,6 +100,8 @@ uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits);
 // Our own Analog Camera (0.9.86): at the end of func_800CA628 (the viewport's position and
 // rotation setter), replaces what the game wrote with our orbit camera while it's allowed.
 void tooie_own_camera(uint8_t* rdram, recomp_context* ctx);
+// The game's centre-camera button, about to turn its camera behind Banjo (0.9.89).
+void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx);
 
 // TEMPORARY: report every indirect dispatch with the host caller, so a
 // `Failed to find function at <vram>` can be attributed to the generated

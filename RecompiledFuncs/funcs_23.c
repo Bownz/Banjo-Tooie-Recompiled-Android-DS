@@ -19683,6 +19683,7 @@ L_800A4900:
     }
     // 0x800A490C: lw          $a0, 0x24($sp)
     ctx->r4 = MEM_W(ctx->r29, 0X24);
+    tooie_camera_recenter(rdram, ctx);
     // 0x800A4910: jal         0x80110EFC
     // 0x800A4914: addiu       $a1, $zero, 0x2
     ctx->r5 = ADD32(0, 0X2);

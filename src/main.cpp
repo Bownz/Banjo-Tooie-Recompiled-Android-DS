@@ -769,6 +769,30 @@ void initialize_launcher_menu(recompui::LauncherMenu* menu) {
 
 }
 
+#ifdef __ANDROID__
+static std::atomic<bool> g_bt_stick_is_buttons{ false };
+
+// Analog Camera on and Z held: the right stick gives the C buttons (Z + C moves).
+static void bt_android_z_stick_buttons(uint16_t* buttons) {
+    constexpr uint16_t kZ = 0x2000, kCUp = 0x0008, kCDown = 0x0004, kCLeft = 0x0002, kCRight = 0x0001;
+    bool on = false;
+    if ((*buttons & kZ) != 0 && bt_analog_camera_stick(nullptr, nullptr, nullptr)) {
+        float x = 0.0f, y = 0.0f;
+        recompinput::get_right_analog(0, &x, &y);
+        on = true;
+        if (std::fabs(x) >= 0.5f || std::fabs(y) >= 0.5f) {
+            if (std::fabs(x) > std::fabs(y)) *buttons |= x > 0.0f ? kCRight : kCLeft;
+            else *buttons |= y > 0.0f ? kCDown : kCUp;
+        }
+    }
+    g_bt_stick_is_buttons.store(on);
+}
+
+extern "C" int bt_right_stick_is_buttons(void) {
+    return g_bt_stick_is_buttons.load() ? 1 : 0;
+}
+#endif
+
 int main(int argc, char** argv) {
     std::fprintf(stderr, "[tooie] main entered\n");
     std::fflush(stderr);
@@ -936,9 +960,12 @@ int main(int argc, char** argv) {
         // buttons while Z is held (android/jni/touch_controller.cpp).
         .get_input = [](int player, uint16_t* buttons, float* x, float* y) {
             const bool ok = recompinput::profiles::get_n64_input(player, buttons, x, y);
-            // Analog Camera: the right stick makes no C buttons while it's on; up and down zoom
-            // our camera (0.9.87; up was C-Up and dropped into first person, user 4 Dec).
+            // Analog Camera: the right stick makes no C buttons while it's on (0.9.87; up was
+            // C-Up and dropped into first person, user 4 Dec), except with Z held: then it's
+            // the C buttons again, for Z + C moves (0.9.89, user 4 Dec), and the camera ignores
+            // it until it's let go (src/bt_camera.cpp).
             if (ok && player == 0 && buttons != nullptr) {
+                bt_android_z_stick_buttons(buttons);
                 bt_android_note_n64_buttons(*buttons);
             }
             return ok;
