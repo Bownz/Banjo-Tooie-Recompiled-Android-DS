@@ -38,6 +38,7 @@
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
 extern "C" int bt_right_stick_is_buttons(void);                                // src/main.cpp (Z held)
 extern "C" int bt_camera_assist(void);                                         // src/android_config.cpp
+extern "C" int bt_camera_distance_mode(void);                                  // 0 Steady, 1 Game's
 
 namespace {
 
@@ -398,6 +399,15 @@ float g_elev = kUsualElev;       // the camera's angle above the focus (degrees)
 float g_close = 1.0f;            // on the ground, how far in it's come (kClosest .. 1)
 float g_base = kDistance;        // eye to focus; starts at the game's in a new area, eases to kDistance
 bool g_base_hold = false;        // a new area's starting view: kept until Banjo moves or the stick is used
+// Camera Distance: Game's (0.9.101). The game keeps running its own camera underneath ours, with
+// its own distance and height for each place (far in the open, close and low in tunnels and
+// corridors). Ours takes its distance and angle from that, smoothed, and keeps only the turning,
+// plus the player's own tilt as an offset on top. (User, 4 Dec, two videos of the hedge tunnel:
+// with the Analog Camera off the game's camera comes down and in smoothly before the tunnel;
+// ours stayed out until the walls pushed it in.)
+bool g_game_valid = false;
+float g_game_dist = kDistance, g_game_elev = kUsualElev;
+float usual_elev() { return (bt_camera_distance_mode() == 1 && g_game_valid) ? g_game_elev : kUsualElev; }
 uint32_t g_seen_generation = 0;
 bool g_area_fresh = true;        // a new area: start from the game's camera
 uint32_t g_fresh_wait = 0;       // frames waited for the game's camera to settle in a new area
@@ -545,6 +555,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
             g_launch_follow = !landed;
         }
         g_close = 1.0f;
+        g_game_valid = false;
         g_area_fresh = false;
         g_fresh_wait = 0;
         g_set_up = true;
@@ -561,6 +572,35 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     g_active = active;
     if (active) g_active_frame = g_frame;
     if (!g_set_up) return;
+
+    // ---- the game's own distance and angle (Camera Distance: Game's) ----
+    const bool gameMode = bt_camera_distance_mode() == 1;
+    if (gameMode && active) {
+        const float gx = gameEye[0] - banjo[0], gz = gameEye[2] - banjo[2];
+        const float gh = std::sqrt(gx * gx + gz * gz);
+        const float gu = gameEye[1] - (banjo[1] + kFocusUp);
+        const float gd = std::sqrt(gh * gh + gu * gu);
+        if (gd > 250.0f && gd < 2600.0f && gu > -0.6f * gh) {
+            const float ge = clampf(std::atan2(gu, std::max(gh, 1.0f)) / kDeg, -20.0f, 60.0f);
+            if (!g_game_valid) {
+                g_game_dist = gd;
+                g_game_elev = ge;
+                g_game_valid = true;
+            } else {
+                // Smoothed over about half a second, so the game's own quick pull-ins (it has
+                // walls of its own to dodge at its own angle) don't shake ours.
+                const float k = clampf(0.05f * dt60, 0.0f, 1.0f);
+                const float before = g_game_elev;
+                g_game_dist += (gd - g_game_dist) * k;
+                g_game_elev += (ge - g_game_elev) * k;
+                g_elev += g_game_elev - before;   // the player's tilt stays an offset on top
+            }
+        }
+        if (g_game_valid) {
+            g_base = g_game_dist;
+            g_base_hold = false;
+        }
+    }
 
     // ---- input ----
     float sx = 0.0f, sy = 0.0f;
@@ -611,7 +651,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_recenter_step++;
         const float e = smooth(float(g_recenter_step) / 12.0f);
         g_yaw = g_recenter_from + g_recenter_turn * e;
-        g_elev = g_recenter_elev + (kUsualElev - g_recenter_elev) * e;
+        g_elev = g_recenter_elev + (usual_elev() - g_recenter_elev) * e;
         g_close = g_recenter_close + (1.0f - g_recenter_close) * e;
         g_yaw_vel = g_tilt_vel = 0.0f;
         yawStep = 0.0f;
@@ -629,7 +669,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         if (follow > 0.05f && std::fabs(diff) < 120.0f + 15.0f * g_tight) yawStep += diff * rate * follow * dt60;
         // ...and slowly back to the usual angle and distance (on the ground only).
         if (g_idle > 110.0f && grounded_view && follow > 0.2f) {
-            g_elev += (kUsualElev - g_elev) * 0.006f * follow * dt60;
+            g_elev += (usual_elev() - g_elev) * 0.006f * follow * dt60;
             g_close += (1.0f - g_close) * 0.006f * follow * dt60;
         }
     }
@@ -668,7 +708,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     // A new area's view holds until Banjo moves or the stick is used; then the distance eases to
     // the usual one (over about a second).
     if (g_base_hold && (sx != 0.0f || sy != 0.0f || g_speed > 150.0f)) g_base_hold = false;
-    if (!g_base_hold) g_base += (kDistance - g_base) * clampf(0.05f * dt60, 0.0f, 1.0f);
+    if (!g_base_hold && !(gameMode && g_game_valid)) g_base += (kDistance - g_base) * clampf(0.05f * dt60, 0.0f, 1.0f);
 
     // ---- framing: the ground Banjo stands on ----
     const float kongY = banjo[1];
@@ -781,7 +821,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         float targetElev = 0.0f, targetDist = 1.0f;
         if (assist) {
             targetElev = clampf(g_slope_ahead > 0.0f ? -g_slope_ahead * 12.0f : -g_slope_ahead * 18.0f, -10.0f, 14.0f);
-            if (g_tight > 0.01f) {
+            if (g_tight > 0.01f && !(gameMode && g_game_valid)) {   // with Game's distance, the game does this
                 const float low = 4.0f - g_elev;   // brings the player's angle to about 4 degrees
                 targetElev = targetElev * (1.0f - g_tight) + std::min(low, targetElev) * g_tight;
                 targetDist = 1.0f - 0.3f * g_tight;
@@ -812,7 +852,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         const float gdx = gameEye[0] - banjo[0], gdy = gameEye[1] - kongY, gdz = gameEye[2] - banjo[2];
         const float gd = std::sqrt(gdx * gdx + gdy * gdy + gdz * gdz);
         const bool sensible = gd > 200.0f && gd < 1600.0f && gdy > -150.0f;
-        const float wantGuide = (assist && sensible) ? 0.75f * g_tight : 0.0f;
+        const float wantGuide = (assist && sensible && !(gameMode && g_game_valid)) ? 0.75f * g_tight : 0.0f;
         g_guide += (wantGuide - g_guide) * clampf(0.04f * dt60, 0.0f, 1.0f);
         if (g_guide > 0.001f) {
             for (int i = 0; i < 3; i++) want[i] += (gameEye[i] - want[i]) * g_guide;

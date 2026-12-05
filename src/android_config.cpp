@@ -101,6 +101,7 @@ namespace {
     std::atomic<int> camera_sensitivity{ 3 };    // 1..5
     std::atomic<bool> camera_invert_x{ false };
     std::atomic<bool> camera_assist{ true };     // Camera Assist (0.9.97): slopes, tunnels, obstructions
+    std::atomic<int> camera_distance{ 1 };       // Camera Distance (0.9.101): 0 Steady, 1 Game's
     std::atomic<bool> glitch_capture{ false };   // Video > Glitch Capture (GlitchReporter.java)
 
     std::filesystem::path config_file(const char* name) {
@@ -351,6 +352,25 @@ namespace {
             on_off,
             1u
         );
+        static EnumOptionVector camera_distance_options = {
+            {0u, "Steady", "Steady"},
+            {1u, "Game's", "Game's"},
+        };
+        config.add_enum_option(
+            "android_camera_distance",
+            "Camera Distance",
+            "Game's: the Analog Camera keeps the distance and height the game's own camera uses in "
+            "each place (further out in the open, closer and lower in tunnels and corridors), easing "
+            "between them; you turn it, and your tilt adds to it. Steady: the same distance "
+            "everywhere.",
+            camera_distance_options,
+            1u
+        );
+        config.add_option_change_callback("android_camera_distance",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                camera_distance.store(int(std::get<uint32_t>(cur)));
+                save_touch_config(context);
+            });
         config.add_option_change_callback("android_camera_assist",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 camera_assist.store(std::get<uint32_t>(cur) == 1u);
@@ -914,6 +934,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         option(t, "android_camera_sensitivity"),
         option(t, "android_camera_invert"),
         option(t, "android_camera_assist"),
+        option(t, "android_camera_distance"),
         header("Touch"),
         option(t, "android_touch_controls"),
         edit_touch,
@@ -1166,6 +1187,11 @@ Java_io_github_bownz_btrecomp_GameState_nativeBottomSettings(JNIEnv*, jclass) {
 // Camera Assist (0.9.97; src/bt_camera.cpp): 1 when on.
 extern "C" int bt_camera_assist(void) {
     return camera_assist.load() ? 1 : 0;
+}
+
+// Camera Distance (0.9.101; src/bt_camera.cpp): 0 Steady, 1 Game's.
+extern "C" int bt_camera_distance_mode(void) {
+    return camera_distance.load();
 }
 
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity) {
