@@ -977,6 +977,29 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 glitch_capture.store(std::get<uint32_t>(cur) == 1u);
             });
+        // Developer Options (0.9.118): the performance experiments and testing tools stay out of
+        // the way unless they're asked for. Their values still apply while hidden.
+        graphics_config.add_enum_option(
+            "android_dev_options",
+            "Developer Options",
+            "Show the testing tools and performance experiments (GPU queues, batching, frame pacing, "
+            "the interpolation test, glitch capture, the live debug log, ...). Their settings keep "
+            "working while they're hidden.",
+            live_options,
+            0u
+        );
+        {
+            static const char* const kDevOptions[] = {
+                "android_frame_copy", "android_keep_gpu_awake", "android_perf_hints", "android_gpu_queues",
+                "android_shader_mode", "android_draw_batching", "android_overlap_frames", "android_early_depth",
+                "android_fast_clears", "android_frame_pacing_v2", "android_interp_test", "android_live_log",
+                "android_glitch_capture",
+            };
+            for (const char* id : kDevOptions) {
+                std::vector<recomp::config::ConfigValueVariant> hide_when{ uint32_t(0) };
+                graphics_config.add_option_hidden_dependency(id, "android_dev_options", hide_when);
+            }
+        }
     }
 
     auto& touch_config = recompui::config::create_config_tab("Touch", touch_config_id, false);
