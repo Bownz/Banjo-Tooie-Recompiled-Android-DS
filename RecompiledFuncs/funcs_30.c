@@ -26527,6 +26527,7 @@ RECOMP_FUNC void func_800DE498(uint8_t* rdram, recomp_context* ctx) {
     MEM_W(0X38, ctx->r29) = ctx->r16;
     // 0x800DE4A0: or          $s0, $a1, $zero
     ctx->r16 = ctx->r5 | 0;
+    tooie_rt64_model_pos(rdram, ctx);
     // 0x800DE4A4: sw          $a0, 0xF8($sp)
     MEM_W(0XF8, ctx->r29) = ctx->r4;
     // 0x800DE4A8: sw          $ra, 0x3C($sp)

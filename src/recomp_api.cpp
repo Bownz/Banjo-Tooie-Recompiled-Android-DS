@@ -1269,6 +1269,86 @@ uint32_t all_model_transform_id(uint32_t model) {
     }
     return 0U;
 }
+// Object ids (0.9.104, the user's "split-second glitches": enemies in Glitter Gulch Mine
+// blended with the wrong limb when they jumped). Every object drawn through the shared model
+// renderer gets a transform id keyed by WHERE ITS POSITION LIVES: func_800DE448's position
+// argument is, for an actor, the address of that actor's own position field (as Banjo-Kazooie's
+// modelRender_draw(gfx, mtx, this->position, ...) calls show), which stays the same for as long
+// as the actor exists. So an enemy is paired with itself frame to frame by id, whatever else is
+// near it and whatever order things are drawn in; its bones get root id + 1 + bone index. 0.9.57's
+// "tag every model" keyed ids by draw order instead, and pairs swapped when things appeared or
+// disappeared. Positions on the stack (a caller's local copy, the same address for different
+// objects) get no id and are left to RT64's own matching. Interpolation Test > "Guess objects"
+// turns this off for comparison.
+constexpr uint32_t kObjectIdBase = 0x30000000U;
+constexpr uint32_t kObjectIdSlots = 4096U;   // ids 0x30000000 .. 0x300FFF00
+struct ObjectIdSlot { uint32_t pos; uint32_t model; uint32_t nth; uint32_t last_frame; };
+ObjectIdSlot g_object_ids[kObjectIdSlots] = {};
+struct ObjectCount { uint32_t pos; uint32_t model; uint32_t count; };
+constexpr uint32_t kObjectCountSlots = 2048U;
+ObjectCount g_object_counts[kObjectCountSlots] = {};
+uint32_t g_object_counts_frame = 0;
+thread_local uint32_t g_model_pos = 0;   // func_800DE498's position argument, this call
+thread_local uint32_t g_model_sp = 0;
+uint32_t g_frame_object_groups = 0;
+uint64_t g_window_object_groups = 0;
+
+uint32_t object_transform_id(uint32_t pos, uint32_t model, uint32_t sp) {
+    if (pos == 0U || !in_rdram(pos, 12U)) {
+        return 0U;
+    }
+    // A position on the stack is a local copy: not the object's own.
+    if (pos + 0x4000U > sp && pos < sp + 0x4000U) {
+        return 0U;
+    }
+    const uint32_t frame = g_model_frame.load(std::memory_order_relaxed);
+    if (g_object_counts_frame != frame) {
+        std::memset(g_object_counts, 0, sizeof(g_object_counts));
+        g_object_counts_frame = frame;
+    }
+    // Which draw of this model at this position this is, this frame (an object drawing the same
+    // model twice, or several objects sharing one position buffer).
+    uint32_t nth = 0;
+    {
+        const uint32_t h = ((pos >> 2) ^ (model * 2654435761U)) & (kObjectCountSlots - 1U);
+        bool found = false;
+        for (uint32_t probe = 0; probe < 16U; ++probe) {
+            ObjectCount& c = g_object_counts[(h + probe) & (kObjectCountSlots - 1U)];
+            if ((c.pos == pos && c.model == model) || c.pos == 0U) {
+                c.pos = pos;
+                c.model = model;
+                nth = c.count++;
+                found = true;
+                break;
+            }
+        }
+        if (!found || nth >= 8U) {
+            return 0U;
+        }
+    }
+    // The id: a slot in a table that remembers each (position, model, nth) while it keeps being
+    // drawn; a slot not drawn for 30 game frames can be given to something new.
+    const uint32_t h = ((pos >> 2) * 2654435761U ^ (model >> 3) ^ (nth * 0x9E37U)) & (kObjectIdSlots - 1U);
+    uint32_t reuse = UINT32_MAX;
+    for (uint32_t probe = 0; probe < 24U; ++probe) {
+        const uint32_t i = (h + probe) & (kObjectIdSlots - 1U);
+        ObjectIdSlot& slot = g_object_ids[i];
+        if (slot.pos == pos && slot.model == model && slot.nth == nth) {
+            slot.last_frame = frame;
+            return kObjectIdBase + i * 0x100U;
+        }
+        const bool free = slot.pos == 0U || (frame - slot.last_frame) > 30U;
+        if (free && reuse == UINT32_MAX) {
+            reuse = i;
+        }
+    }
+    if (reuse == UINT32_MAX) {
+        return 0U;
+    }
+    g_object_ids[reuse] = { pos, model, nth, frame };
+    return kObjectIdBase + reuse * 0x100U;
+}
+
 thread_local uint32_t g_root_scope_depth = 0;
 thread_local bool g_bone_scopes[kBoneScopeCount] = {};
 thread_local uint32_t g_bone_scope_depth = 0;
@@ -1660,11 +1740,13 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
             const uint32_t mismatch = g_bt_rt64_projection_mismatches.load(std::memory_order_relaxed);
             static uint32_t lastTeleports = 0;
             const uint32_t teleports = g_bt_rt64_teleports.load(std::memory_order_relaxed);
-            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d)\n",
+            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d), objects with ids %.1f per frame\n",
                          turning, yawSteps.size(), uneven, stops, maxStep,
                          lerped - lastLerped, notLerped - lastNotLerped, mismatch - lastMismatch, teleports - lastTeleports,
-                         gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed));
+                         gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed),
+                         gaps.empty() ? 0.0 : double(g_window_object_groups) / double(gaps.size()));
             g_window_model_groups = 0;
+            g_window_object_groups = 0;
             lastLerped = lerped; lastNotLerped = notLerped; lastMismatch = mismatch; lastTeleports = teleports;
             std::fflush(stderr);
             gaps.clear();
@@ -1710,6 +1792,8 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     g_model_frame.fetch_add(1, std::memory_order_relaxed);
     g_window_model_groups += g_frame_model_groups;
     g_frame_model_groups = 0;
+    g_window_object_groups += g_frame_object_groups;
+    g_frame_object_groups = 0;
     g_frame_enables = 0;
     g_frame_root_groups = 0;
     g_frame_bone_groups = 0;
@@ -1822,6 +1906,14 @@ extern "C" void tooie_rt64_player_scope(uint8_t* rdram, recomp_context* ctx,
 // The same site serves the skybox: it reaches the shared renderer through
 // func_800DE448 as well, so whichever scope is active decides the identity --
 // the player's model, or the sky layer the draw loop is on.
+// func_800DE498's entry (0x800DE4A4, just after `or $s0, $a1, $zero`): its position argument,
+// for the object id at the root hook further down the same call.
+extern "C" void tooie_rt64_model_pos(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    g_model_pos = static_cast<uint32_t>(ctx->r5);
+    g_model_sp = static_cast<uint32_t>(ctx->r29);
+}
+
 extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
                                             recomp_context* ctx) {
     if (rt64_disabled()) {
@@ -1830,8 +1922,10 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
 
     const bool in_player = g_player_scope_depth != 0U;
     const bool in_sky = g_sky_draw_depth != 0U;
-    const bool tag_all = g_bt_interp_mode.load(std::memory_order_relaxed) == 5;
-    if (!in_player && !in_sky && !tag_all) {
+    const int interp_mode = g_bt_interp_mode.load(std::memory_order_relaxed);
+    const bool tag_all = interp_mode == 5;
+    const bool tag_objects = interp_mode != 5 && interp_mode != 6;   // 6 = Guess objects (before 0.9.104)
+    if (!in_player && !in_sky && !tag_all && !tag_objects) {
         return;
     }
 
@@ -1871,7 +1965,8 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
     }
 
     scope.transform_id = in_player ? player_model_transform_id(g_player_key, model)
-                                   : all_model_transform_id(model);
+                       : tag_all  ? all_model_transform_id(model)
+                                  : object_transform_id(g_model_pos, model, g_model_sp);
     if (scope.transform_id == 0U) {
         return;
     }
@@ -1882,8 +1977,11 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
         if (in_player) {
             ++g_frame_root_groups;
         }
-        else {
+        else if (tag_all) {
             ++g_frame_model_groups;
+        }
+        else {
+            ++g_frame_object_groups;
         }
     }
     else {
@@ -1926,7 +2024,9 @@ extern "C" void tooie_rt64_push_player_bone(uint8_t* rdram,
     if (rt64_disabled()) {
         return;
     }
-    if ((g_player_scope_depth == 0U && g_bt_interp_mode.load(std::memory_order_relaxed) != 5) || g_root_scope_depth == 0U) {
+    // (0.9.104: every tagged object's bones too, not only the player's; the root scope says
+    // whether its model got an id.)
+    if (g_root_scope_depth == 0U) {
         return;
     }
 

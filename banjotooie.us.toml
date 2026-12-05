@@ -494,6 +494,13 @@ text = "tooie_rt64_player_scope(rdram, ctx, 2);"
 # pointer back to the graphics buffers, i.e. right after its own gSPMatrix and
 # before CPU animation and the geometry walker; 0x800DF238 is the first
 # instruction after Tooie restores or pops that root matrix.
+# 0x800DE4A4: func_800DE498's position argument ($a1), whose address keys the object ids
+# (0.9.104; see object_transform_id in src/recomp_api.cpp).
+[[patches.hook]]
+func = "func_800DE498"
+before_vram = 0x800DE4A4
+text = "tooie_rt64_model_pos(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_800DE498"
 before_vram = 0x800DF12C

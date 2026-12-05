@@ -80,6 +80,8 @@ void tooie_expand_pickup_radius(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_player_scope(uint8_t* rdram, recomp_context* ctx,
                              uint32_t stage);
+// func_800DE498's position argument, for the object transform ids (0.9.104).
+void tooie_rt64_model_pos(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_push_player_root(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_pop_player_root(uint8_t* rdram, recomp_context* ctx);
 void tooie_rt64_push_player_bone(uint8_t* rdram, recomp_context* ctx);
