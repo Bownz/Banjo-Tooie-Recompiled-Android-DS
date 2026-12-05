@@ -83,6 +83,55 @@ inline void set_f32(uint8_t* rdram, uint32_t a, float f) {
     *reinterpret_cast<uint32_t*>(rdram + (a - 0x80000000u)) = w;
 }
 
+// ---- Banjo's movement state (0.9.105) ---------------------------------------------------------
+// Tooie keeps Banjo-Kazooie's "bs" state machine. The current player is slot u32 0x801354DC of
+// the player table at 0x80135490; that player's state block is u32 at +0x120 and the current state
+// id is u32 at block+4 (func_8009E7C8 sets the next one). The game's own state table at 0x80117F38
+// (12 bytes per state, from id 1: u16 id, u16 group, u32 flags, then the handler) gives each state
+// a group, and the handlers name them (their overlays: bsbswim, bsbfly, bsclimb, ...):
+//   0 Banjo & Kazooie on foot (stand, walk, jump, ...)   1 the bee        2 hanging from a ledge
+//   5 first person   8 Talon Trot / Kazooie's stilts   9 flying   A climbing   B swimming
+//   C swimming (Mumbo)   F the submarine   ...
+// Facing: f32 degrees at player + 0x3F4 (0 = +z, 90 = +x), reversed during Talon Trot.
+enum : uint32_t {
+    kGroupOnFoot = 0x0, kGroupBee = 0x1, kGroupLedge = 0x2, kGroupFirstPerson = 0x5,
+    kGroupTalonTrot = 0x8, kGroupFly = 0x9, kGroupClimb = 0xA, kGroupSwim = 0xB, kGroupSwimToo = 0xC,
+    kGroupSub = 0xF,
+};
+struct PlayerState {
+    bool valid = false;
+    uint32_t state = 0, group = 0;
+    bool facing_valid = false;
+    float facing = 0.0f;
+    bool swimming() const { return valid && (group == kGroupSwim || group == kGroupSwimToo || group == kGroupSub); }
+    // The bee's flying states are its bsbeefly ones (139-141, 192).
+    bool flying() const { return valid && (group == kGroupFly || (group == kGroupBee && ((state >= 139 && state <= 141) || state == 192))); }
+    bool climbing() const { return valid && group == kGroupClimb; }
+    bool hanging() const { return valid && group == kGroupLedge; }
+};
+PlayerState read_player(const uint8_t* rdram) {
+    PlayerState p;
+    const uint32_t idx = u32(rdram, 0x801354DCu);
+    if (idx >= 8u) return p;
+    const uint32_t player = u32(rdram, 0x80135490u + idx * 4u);
+    if (!in_ram(player, 0x400)) return p;
+    const uint32_t block = u32(rdram, player + 0x120u);
+    if (!in_ram(block, 8)) return p;
+    const uint32_t state = u32(rdram, block + 4u);
+    if (state == 0u || state > 400u) return p;
+    const uint32_t entry = u32(rdram, 0x80117F38u + (state - 1u) * 12u + 4u);
+    if ((entry >> 16) != state) return p;   // not the table we know
+    p.valid = true;
+    p.state = state;
+    p.group = entry & 0xFFFFu;
+    const float f = f32(rdram, player + 0x3F4u);
+    if (std::isfinite(f) && f >= -720.0f && f <= 720.0f) {
+        p.facing = f;
+        p.facing_valid = true;
+    }
+    return p;
+}
+
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float smooth(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
 float wrap180(float a) {
@@ -442,6 +491,10 @@ bool g_banjo_last_valid = false;
 float g_speed = 0.0f;            // horizontal, units a second
 float g_heading = 0.0f;          // the way Banjo last ran (degrees, same convention as the yaw)
 bool g_heading_valid = false;
+float g_vspeed = 0.0f;           // vertical, units a second (smoothed)
+PlayerState g_player;            // Banjo's movement state this frame (0.9.105)
+uint32_t g_logged_state = 0;
+int g_state_logs = 0;
 
 bool g_eye_valid = false;
 float g_eye[3] = {};             // ours, smoothed
@@ -494,13 +547,29 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
 
     g_col.update(rdram);
 
+    // What Banjo is doing (0.9.105): swimming, flying, climbing, ... from the game's own state.
+    g_player = read_player(rdram);
+    if (g_player.valid && (g_player.state != g_logged_state) && g_state_logs < 200) {
+        g_logged_state = g_player.state;
+        ++g_state_logs;
+        __android_log_print(ANDROID_LOG_INFO, "BTCamera", "state %u group %X facing %.0f (frame %u)",
+                            g_player.state, g_player.group, g_player.facing, g_frame);
+    }
+
     // Banjo's speed and the way he's running.
     if (g_banjo_last_valid) {
         const float mx = banjo[0] - g_banjo_last[0], mz = banjo[2] - g_banjo_last[2];
         const float moved = std::sqrt(mx * mx + mz * mz);
         g_speed = (moved > 1500.0f) ? 0.0f : moved / dt;
+        const float my = banjo[1] - g_banjo_last[1];
+        g_vspeed += (((moved > 1500.0f) ? 0.0f : my / dt) - g_vspeed) * clampf(0.2f * dt60, 0.0f, 1.0f);
         if (g_speed > 150.0f) {
             g_heading = wrap360(std::atan2(mx, mz) / kDeg);
+            g_heading_valid = true;
+        } else if (g_player.facing_valid) {
+            // Standing still: the way he faces (turned on the spot, or after a cutscene), so the
+            // centre-camera button puts the camera behind him. Talon Trot's facing is reversed.
+            g_heading = wrap360(g_player.facing + (g_player.group == kGroupTalonTrot ? 180.0f : 0.0f));
             g_heading_valid = true;
         }
         if (moved > 1500.0f) {   // a warp: start the view again, from the game's camera
@@ -629,6 +698,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     float yawStep = g_yaw_vel * dt60;
 
     const bool grounded_view = !g_floating;
+    const bool freeMove = g_player.swimming() || g_player.flying();
     if (g_recenter_request && active) {
         g_recenter_request = false;
         g_recentering = true;
@@ -664,12 +734,13 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         // After recentering: keeps behind Banjo as he runs, until the stick turns the camera.
         const float follow = clampf(g_speed / 600.0f, 0.0f, 1.0f);
         if (follow > 0.02f && std::fabs(diff) < 135.0f) yawStep += diff * 0.035f * follow * dt60;
-    } else if (g_idle > 75.0f - 45.0f * g_tight) {
+    } else if (g_idle > 75.0f - 45.0f * std::max(g_tight, freeMove ? 1.0f : 0.0f)) {
         // Gentle follow while running; never while running towards the camera. In a tunnel it
         // starts sooner and keeps behind him more firmly, since there's nothing to see to the
-        // sides (0.9.97).
+        // sides (0.9.97); swimming and flying too, since he can't be steered well from the side
+        // (0.9.105).
         const float follow = clampf(g_speed / 900.0f, 0.0f, 1.0f);
-        const float rate = 0.008f + 0.03f * g_tight;
+        const float rate = 0.008f + 0.03f * g_tight + (freeMove ? 0.012f : 0.0f);
         if (follow > 0.05f && std::fabs(diff) < 120.0f + 15.0f * g_tight) yawStep += diff * rate * follow * dt60;
         // ...and slowly back to the usual angle and distance (on the ground only).
         if (g_idle > 110.0f && grounded_view && follow > 0.2f) {
@@ -718,9 +789,18 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     const float kongY = banjo[1];
     float floorY = 0.0f;
     const bool haveFloor = g_col.floorBelow(banjo[0], kongY + 30.0f, banjo[2], floorY);
-    const bool onGround = haveFloor ? (kongY - floorY) < 25.0f : true;
+    bool onGround = haveFloor ? (kongY - floorY) < 25.0f : true;
     if (!haveFloor) floorY = kongY;
+    // The game's state says it outright (0.9.105): swimming, flying and climbing follow Banjo
+    // up and down at once (before, the view waited 45 frames off the ground to decide); hanging
+    // from a ledge counts as standing there.
+    const bool followFree = g_player.swimming() || g_player.flying() || g_player.climbing();
+    if (g_player.hanging()) {
+        onGround = true;
+        floorY = kongY;
+    }
     g_air_frames = onGround ? 0 : g_air_frames + 1;
+    if (followFree) g_air_frames = std::max(g_air_frames, 46);
     g_floating = g_air_frames > 45;
     if (!g_floating) {   // landed: back above the ground
         const float lowest = min_elev(g_base * g_close);
@@ -840,12 +920,22 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
                 targetDist = 1.0f - 0.3f * g_tight;
             }
         }
+        // Swimming and flying (0.9.105): diving, the camera rises to look down the way he's
+        // going; climbing up, it drops to look up; level, it keeps the player's angle.
+        const bool assistFree = bt_camera_assist() && g_hands_off > 30.0f && !g_recentering && active && freeMove;
+        if (assistFree) {
+            const float total = std::sqrt(g_speed * g_speed + g_vspeed * g_vspeed);
+            if (total > 200.0f) {
+                const float pitch = std::atan2(g_vspeed, std::max(g_speed, 1.0f)) / kDeg;   // + up
+                targetElev = clampf(-pitch * 0.5f, -20.0f, 25.0f);
+            }
+        }
         // Eases in over about a second, out a little faster once the stick takes over.
-        const float k = clampf((assist ? 0.035f : 0.06f) * dt60, 0.0f, 1.0f);
+        const float k = clampf(((assist || assistFree) ? 0.035f : 0.06f) * dt60, 0.0f, 1.0f);
         g_auto_elev += (targetElev - g_auto_elev) * k;
         g_auto_dist += (targetDist - g_auto_dist) * k;
     }
-    const float useElev = clampf(g_elev + g_auto_elev, std::min(g_elev, min_elev(g_base * g_close * g_auto_dist)), kTopElev);
+    const float useElev = clampf(g_elev + g_auto_elev, g_floating ? std::min(g_elev, kFloatLowElev) : std::min(g_elev, min_elev(g_base * g_close * g_auto_dist)), kTopElev);
 
     // ---- where the camera wants to be: on its arc round the focus ----
     float radius = g_base * g_close * g_auto_dist;
