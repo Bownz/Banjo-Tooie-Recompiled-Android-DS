@@ -798,7 +798,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
                             g_focus[2] + cy0 * horizD };
 
     // Blocked: look 25 degrees either way; if one side is clearly more open, slide round towards
-    // it (up to 2 degrees a frame), like a modern camera easing out from behind a pillar or a
+    // it (up to 1.2 degrees a frame, eased; 0.9.98), like a modern camera easing out from behind a pillar or a
     // tunnel bend. Never while the player is turning it.
     {
         float wantSwing = 0.0f;
@@ -812,56 +812,82 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
             }
             const float best = std::max(open[0], open[1]);
             if (best > g_reach + 0.2f && std::fabs(open[0] - open[1]) > 0.15f) {
-                wantSwing = (open[1] > open[0] ? 2.0f : -2.0f) * clampf((best - g_reach) * 2.0f, 0.0f, 1.0f);
+                wantSwing = (open[1] > open[0] ? 1.2f : -1.2f) * clampf((best - g_reach) * 2.0f, 0.0f, 1.0f);
             }
         }
-        g_swing += (wantSwing - g_swing) * clampf(0.2f * dt60, 0.0f, 1.0f);
+        g_swing += (wantSwing - g_swing) * clampf(0.08f * dt60, 0.0f, 1.0f);
         if (std::fabs(g_swing) > 0.01f) g_yaw = wrap360(g_yaw + g_swing * dt60 * 0.5f);
     }
 
-    // ---- collision: traced from Banjo's head out; blocked, it comes in at once (a little short
-    // of the surface), and eases back out once it's been clear for a moment ----
+    // ---- collision: traced from Banjo's head out (0.9.98, user 4 Dec "can you make all of this
+    // smoother", a video through the hedge tunnel to Bottles' house): a thick line (the centre and
+    // four lines 40 out round it at the camera end), so a wall comes into it gradually instead of
+    // flicking in and out as a thin line grazes it; blocked, it comes in quickly but smoothly
+    // (never past the surface itself), and eases back out once it's been clear for a moment ----
     const float start[3] = { banjo[0], kongY + kHeadUp, banjo[2] };
     const float line[3] = { want[0] - start[0], want[1] - start[1], want[2] - start[2] };
     const float length = std::max(1.0f, std::sqrt(line[0] * line[0] + line[1] * line[1] + line[2] * line[2]));
-    // (0.9.92: kept kCamRoom short of the surface and never past it; 0.9.91 allowed it to end
-    // up 6 units past, inside the hedge tunnels of Jinjo Village, user's glitch 1, 4 Dec.)
+    const float hitCentre = g_col.trace(start, want);
+    float hit = hitCentre;
+    {
+        // Sideways (horizontal, across the line) and up (across both).
+        float side[3] = { line[2], 0.0f, -line[0] };
+        const float sl = std::max(1.0f, std::sqrt(side[0] * side[0] + side[2] * side[2]));
+        side[0] /= sl;
+        side[2] /= sl;
+        float upv[3] = { side[1] * line[2] - side[2] * line[1], side[2] * line[0] - side[0] * line[2],
+                         side[0] * line[1] - side[1] * line[0] };
+        const float ul = std::max(1.0f, std::sqrt(upv[0] * upv[0] + upv[1] * upv[1] + upv[2] * upv[2]));
+        for (int i = 0; i < 3; i++) upv[i] /= ul;
+        constexpr float kThick = 40.0f;
+        for (int k = 0; k < 4; k++) {
+            const float* dir = (k < 2) ? side : upv;
+            const float sgn = (k & 1) ? -kThick : kThick;
+            const float end[3] = { want[0] + dir[0] * sgn, want[1] + dir[1] * sgn, want[2] + dir[2] * sgn };
+            hit = std::min(hit, g_col.trace(start, end));
+        }
+    }
     float reach = 1.0f;
-    const float hit = g_col.trace(start, want);
     if (hit <= 1.0f) reach = hit - kCamRoom / length;
     reach = clampf(reach, 40.0f / length, 1.0f);
     if (reach < g_reach - 0.001f) {
         g_blocked_frames = 0;
-        g_reach = reach;
+        g_reach += (reach - g_reach) * clampf(0.45f * dt60, 0.0f, 1.0f);
+        // ...but never past the surface the centre line meets.
+        if (hitCentre <= 1.0f) g_reach = std::min(g_reach, std::max(reach, hitCentre - 15.0f / length));
     } else {
         g_blocked_frames++;
-        if (g_blocked_frames > 8) g_reach += (reach - g_reach) * 0.06f;
+        if (g_blocked_frames > 6) g_reach += (reach - g_reach) * clampf(0.05f * dt60, 0.0f, 1.0f);
     }
-    float cam[3] = { start[0] + line[0] * g_reach, start[1] + line[1] * g_reach, start[2] + line[2] * g_reach };
+    const float cam[3] = { start[0] + line[0] * g_reach, start[1] + line[1] * g_reach, start[2] + line[2] * g_reach };
+
+    // A light smoothing of where the camera goes (0.9.98: always on, except for big jumps; 0.9.97
+    // turned it off whenever a wall pushed the camera in, which is when it jumped most).
+    if (!g_eye_valid || std::fabs(cam[0] - g_eye[0]) > 600.0f || std::fabs(cam[1] - g_eye[1]) > 600.0f ||
+        std::fabs(cam[2] - g_eye[2]) > 600.0f) {
+        std::memcpy(g_eye, cam, sizeof g_eye);
+        g_eye_valid = true;
+    } else {
+        const float k = clampf(0.5f * dt60, 0.0f, 1.0f);
+        for (int i = 0; i < 3; i++) g_eye[i] += (cam[i] - g_eye[i]) * k;
+    }
+    // Then, on what's shown (not on the smoothed position, so it doesn't jerk the smoothing):
+    float shown[3] = { g_eye[0], g_eye[1], g_eye[2] };
     // A floor or slope under the camera keeps it at least kLowest above, unless lifting it would
     // take it through something (0.9.92: 0.9.91 also counted a ceiling just above the camera as
     // a floor and lifted it through the roof of a hedge tunnel).
     {
         float fy;
-        if (g_col.floorBelow(cam[0], cam[1], cam[2], fy) && cam[1] < fy + kLowest) {
-            const float up[3] = { cam[0], fy + kLowest, cam[2] };
-            if (g_col.trace(cam, up) > 1.0f) cam[1] = up[1];
+        if (g_col.floorBelow(shown[0], shown[1], shown[2], fy) && shown[1] < fy + kLowest) {
+            const float up[3] = { shown[0], fy + kLowest, shown[2] };
+            if (g_col.trace(shown, up) > 1.0f) shown[1] = up[1];
         }
     }
     // Keep kCamRoom clear of every surface round it, so the near plane can't cut into a wall
     // the line from Banjo only grazed, a tunnel roof or a house's eaves (0.9.92: glitches 1 and
     // 2 showed the camera inside the hedge and inside the tree house).
-    if (g_col.pushOut(cam, kCamRoom)) g_blocked_frames = 0;
-
-    // A final light smoothing, off when a wall pushes the camera in and for big jumps.
-    if (!g_eye_valid || g_blocked_frames == 0 || std::fabs(cam[0] - g_eye[0]) > 600.0f ||
-        std::fabs(cam[1] - g_eye[1]) > 600.0f || std::fabs(cam[2] - g_eye[2]) > 600.0f) {
-        std::memcpy(g_eye, cam, sizeof g_eye);
-        g_eye_valid = true;
-    } else {
-        for (int i = 0; i < 3; i++) g_eye[i] += (cam[i] - g_eye[i]) * 0.55f;
-    }
-    std::memcpy(g_out_eye, g_eye, sizeof g_out_eye);
+    g_col.pushOut(shown, kCamRoom);
+    std::memcpy(g_out_eye, shown, sizeof g_out_eye);
     std::memcpy(g_out_focus, g_focus, sizeof g_out_focus);
     g_out_valid = true;
 }
