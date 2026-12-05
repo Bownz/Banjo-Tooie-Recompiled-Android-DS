@@ -455,6 +455,15 @@ func = "func_800A4878"
 before_vram = 0x800A4910
 text = "tooie_camera_recenter(rdram, ctx);"
 
+# Banjo's shadow (func_800A5DB0, the player shadow: model 0x637 drawn turned to the floor's
+# normal by func_800F1988): a normal from a steep surface stood the shadow on end, the tall dark
+# spike when Banjo hops onto a silo's rim (user, 4 Dec). Steep normals are taken as straight up
+# (0.9.103).
+[[patches.hook]]
+func = "func_800A5DB0"
+before_vram = 0x800A5E48
+text = "tooie_shadow_normal(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_80111154"
 before_vram = 0x8011117C

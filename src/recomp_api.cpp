@@ -1500,6 +1500,36 @@ extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
 
 // func_800A4878 at 0x800A4910: the game's centre-camera button is about to turn its camera
 // behind Banjo (func_80110EFC(camera, 2)); ours swings behind him too.
+// Banjo's shadow (func_800A5DB0 at 0x800A5E48: $a0 points at the floor normal, three floats,
+// that func_800F1988 turns into the shadow's yaw and pitch). Hopping onto a silo's rim the
+// normal comes from the steep side of the silo, and the shadow (a flat disc, model 0x637) was
+// stood on end: a tall dark spike above Banjo for a frame (user, 4 Dec; "it's been happening
+// the whole time"). A normal steeper than 60 degrees from straight up, or not a sensible one at
+// all, is taken as straight up, so the shadow stays flat; real slopes keep their tilt.
+extern "C" void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx) {
+    const auto base = ctx->r4;
+    float n[3];
+    for (int i = 0; i < 3; i++) {
+        const uint32_t w = (uint32_t)MEM_W(i * 4, base);
+        std::memcpy(&n[i], &w, 4);
+    }
+    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (std::isfinite(len) && len > 0.01f && n[1] / len >= 0.5f) {
+        return;
+    }
+    static int logged = 0;
+    if (logged < 8) {
+        logged++;
+        std::printf("[shadow] steep floor normal %.3f %.3f %.3f taken as straight up\n", n[0], n[1], n[2]);
+    }
+    const float up[3] = { 0.0f, (std::isfinite(len) && len > 0.01f) ? len : 1.0f, 0.0f };
+    for (int i = 0; i < 3; i++) {
+        uint32_t w;
+        std::memcpy(&w, &up[i], 4);
+        MEM_W(i * 4, base) = (int32_t)w;
+    }
+}
+
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram; (void)ctx;
     bt_camera_recenter();

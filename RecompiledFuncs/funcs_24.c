@@ -3298,6 +3298,7 @@ RECOMP_FUNC void func_800A5DB0(uint8_t* rdram, recomp_context* ctx) {
     after_3:
     // 0x800A5E44: addiu       $a0, $sp, 0x38
     ctx->r4 = ADD32(ctx->r29, 0X38);
+    tooie_shadow_normal(rdram, ctx);
     // 0x800A5E48: addiu       $a1, $s0, 0x44
     ctx->r5 = ADD32(ctx->r16, 0X44);
     // 0x800A5E4C: jal         0x800F1988
