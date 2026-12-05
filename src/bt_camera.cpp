@@ -39,6 +39,7 @@ extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   /
 extern "C" int bt_right_stick_is_buttons(void);                                // src/main.cpp (Z held)
 extern "C" int bt_camera_assist(void);                                         // src/android_config.cpp
 extern "C" int bt_camera_distance_mode(void);                                  // 0 Steady, 1 Game's
+extern "C" int bt_prop_draws(void* out, int max);                              // src/recomp_api.cpp
 
 namespace {
 
@@ -175,8 +176,33 @@ struct Tri {
     float lo[3], hi[3];
 };
 
+// A triangle from three points; false if it's degenerate.
+bool make_tri(const float p[3][3], Tri& tr) {
+    for (int c = 0; c < 3; c++) {
+        tr.v0[c] = p[0][c];
+        tr.e1[c] = p[1][c] - p[0][c];
+        tr.e2[c] = p[2][c] - p[0][c];
+        tr.lo[c] = std::min({ p[0][c], p[1][c], p[2][c] });
+        tr.hi[c] = std::max({ p[0][c], p[1][c], p[2][c] });
+    }
+    const float nx = tr.e1[1] * tr.e2[2] - tr.e1[2] * tr.e2[1];
+    const float ny = tr.e1[2] * tr.e2[0] - tr.e1[0] * tr.e2[2];
+    const float nz = tr.e1[0] * tr.e2[1] - tr.e1[1] * tr.e2[0];
+    const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (!(len > 1e-3f)) return false;
+    tr.ny = std::fabs(ny / len);
+    return true;
+}
+
+// Props (0.9.106): objects drawn this frame that have their own collision (recomp_api.cpp's
+// draw hook lists them, with position, rotation and scale).
+struct PropDraw { float pos[3]; float rot[3]; float scale; uint32_t model; };
+struct Prop { float lo[3], hi[3]; int first, count; };
+
 struct Collision {
     uint32_t key = 0;
+    std::vector<Tri> ptris;      // props' triangles, in the world
+    std::vector<Prop> props;
     uint32_t generation = 0;     // goes up when the area's collision changes (a new area)
     std::vector<Tri> tris;
     std::vector<std::vector<int>> cells;
@@ -238,19 +264,7 @@ struct Collision {
             }
             if (!ok) continue;
             Tri tr;
-            for (int c = 0; c < 3; c++) {
-                tr.v0[c] = p[0][c];
-                tr.e1[c] = p[1][c] - p[0][c];
-                tr.e2[c] = p[2][c] - p[0][c];
-                tr.lo[c] = std::min({ p[0][c], p[1][c], p[2][c] });
-                tr.hi[c] = std::max({ p[0][c], p[1][c], p[2][c] });
-            }
-            const float nx = tr.e1[1] * tr.e2[2] - tr.e1[2] * tr.e2[1];
-            const float ny = tr.e1[2] * tr.e2[0] - tr.e1[0] * tr.e2[2];
-            const float nz = tr.e1[0] * tr.e2[1] - tr.e1[1] * tr.e2[0];
-            const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (!(len > 1e-3f)) continue;
-            tr.ny = std::fabs(ny / len);
+            if (!make_tri(p, tr)) continue;
             lo[0] = std::min(lo[0], tr.lo[0]); hi[0] = std::max(hi[0], tr.hi[0]);
             lo[1] = std::min(lo[1], tr.lo[2]); hi[1] = std::max(hi[1], tr.hi[2]);
             tris.push_back(tr);
@@ -275,6 +289,81 @@ struct Collision {
                             tris.size(), w, h, cell);
     }
 
+    // This frame's props near Banjo, into the world (Banjo-Kazooie's model order: scale, then
+    // roll (z), pitch (x), yaw (y), then the position).
+    void updateProps(const uint8_t* rdram, const float banjo[3]) {
+        ptris.clear();
+        props.clear();
+        PropDraw draws[256];
+        const int n = bt_prop_draws(draws, 256);
+        for (int i = 0; i < n && ptris.size() < 6000; i++) {
+            const PropDraw& d = draws[i];
+            const float dx = d.pos[0] - banjo[0], dz = d.pos[2] - banjo[2];
+            if (dx * dx + dz * dz > 3500.0f * 3500.0f || std::fabs(d.pos[1] - banjo[1]) > 3500.0f) continue;
+            const uint32_t model = d.model;
+            if (!in_ram(model, 0x20) || u32(rdram, model) != 0xBu) continue;
+            const uint32_t col = model + u32(rdram, model + 0x1C);
+            const uint32_t vtx = model + u32(rdram, model + 0x10);
+            if (!in_ram(col, 0x18) || !in_ram(vtx, 0x18)) continue;
+            const int geo = s16(rdram, col + 0x10);
+            const int count = u16(rdram, col + 0x14);
+            const int nv = u16(rdram, vtx + 0x14);
+            if (geo < 0 || count <= 0 || count > 3000 || nv <= 0) continue;
+            const uint32_t list = col + 0x18 + uint32_t(geo) * 4;
+            if (!in_ram(list, uint32_t(count) * 12) || !in_ram(vtx + 0x18, uint32_t(nv) * 16)) continue;
+            const float sy = std::sin(d.rot[1] * kDeg), cy = std::cos(d.rot[1] * kDeg);
+            const float sx = std::sin(d.rot[0] * kDeg), cx = std::cos(d.rot[0] * kDeg);
+            const float sz = std::sin(d.rot[2] * kDeg), cz = std::cos(d.rot[2] * kDeg);
+            auto place = [&](float x, float y, float z, float* o) {
+                x *= d.scale; y *= d.scale; z *= d.scale;
+                float x1 = x * cz - y * sz, y1 = x * sz + y * cz;           // roll
+                float y2 = y1 * cx - z * sx, z2 = y1 * sx + z * cx;         // pitch
+                float x3 = x1 * cy + z2 * sy, z3 = -x1 * sy + z2 * cy;      // yaw
+                o[0] = x3 + d.pos[0]; o[1] = y2 + d.pos[1]; o[2] = z3 + d.pos[2];
+            };
+            Prop pr;
+            pr.first = int(ptris.size());
+            for (int c = 0; c < 3; c++) { pr.lo[c] = 1e30f; pr.hi[c] = -1e30f; }
+            for (int t = 0; t < count; t++) {
+                const uint32_t a = list + 12u * t;
+                if (u32(rdram, a + 8) & kInvisible) continue;
+                float p[3][3];
+                bool ok = true;
+                for (int c = 0; c < 3; c++) {
+                    const int vi = u16(rdram, a + 2 * c);
+                    if (vi >= nv) { ok = false; break; }
+                    const uint32_t v = vtx + 0x18 + 16u * uint32_t(vi);
+                    place(s16(rdram, v), s16(rdram, v + 2), s16(rdram, v + 4), p[c]);
+                }
+                Tri tr;
+                if (!ok || !make_tri(p, tr)) continue;
+                for (int c = 0; c < 3; c++) {
+                    pr.lo[c] = std::min(pr.lo[c], tr.lo[c]);
+                    pr.hi[c] = std::max(pr.hi[c], tr.hi[c]);
+                }
+                ptris.push_back(tr);
+            }
+            pr.count = int(ptris.size()) - pr.first;
+            if (pr.count > 0) props.push_back(pr);
+        }
+        if (g_prop_logs < 20 && !props.empty() && props.size() != g_prop_logged) {
+            g_prop_logged = props.size();
+            ++g_prop_logs;
+            __android_log_print(ANDROID_LOG_INFO, "BTCamera", "props: %zu near Banjo, %zu triangles", props.size(), ptris.size());
+        }
+    }
+    size_t g_prop_logged = 0;
+    int g_prop_logs = 0;
+
+    // Calls f(tri) for each prop triangle whose prop's box is within r of the box [lo, hi].
+    template <typename F> void forProps(const float lo[3], const float hi[3], float r, F f) const {
+        for (const Prop& pr : props) {
+            if (pr.hi[0] < lo[0] - r || pr.lo[0] > hi[0] + r || pr.hi[1] < lo[1] - r || pr.lo[1] > hi[1] + r ||
+                pr.hi[2] < lo[2] - r || pr.lo[2] > hi[2] + r) continue;
+            for (int i = pr.first; i < pr.first + pr.count; i++) f(ptris[i]);
+        }
+    }
+
     void clear() {
         if (key == 0) return;
         key = 0;
@@ -290,21 +379,25 @@ struct Collision {
         if (cx < 0 || cz < 0 || cx >= w || cz >= h) return false;
         bool found = false;
         float best = -1e30f;
-        for (int t : cells[size_t(cz) * w + cx]) {
-            const Tri& tr = tris[t];
-            if (tr.ny < 0.25f || x < tr.lo[0] || x > tr.hi[0] || z < tr.lo[2] || z > tr.hi[2] || tr.lo[1] > y) continue;
+        auto consider = [&](const Tri& tr) {
+            if (tr.ny < 0.25f || x < tr.lo[0] || x > tr.hi[0] || z < tr.lo[2] || z > tr.hi[2] || tr.lo[1] > y) return;
             // Barycentric in x/z.
             const float d = tr.e1[0] * tr.e2[2] - tr.e2[0] * tr.e1[2];
-            if (std::fabs(d) < 1e-6f) continue;
+            if (std::fabs(d) < 1e-6f) return;
             const float px = x - tr.v0[0], pz = z - tr.v0[2];
             const float u = (px * tr.e2[2] - tr.e2[0] * pz) / d;
             const float v = (tr.e1[0] * pz - px * tr.e1[2]) / d;
-            if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue;
+            if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) return;
             const float hy = tr.v0[1] + u * tr.e1[1] + v * tr.e2[1];
             if (hy <= y && hy > best) {
                 best = hy;
                 found = true;
             }
+        };
+        for (int t : cells[size_t(cz) * w + cx]) consider(tris[t]);
+        {
+            const float lo[3] = { x, -1e30f, z }, hi[3] = { x, y, z };
+            forProps(lo, hi, 0.0f, consider);
         }
         if (found) out = best;
         return found;
@@ -323,28 +416,31 @@ struct Collision {
             }
             float push[3] = { 0.0f, 0.0f, 0.0f };
             float deepest = 0.0f;
+            auto add = [&](const Tri& tr) {
+                if (p[0] < tr.lo[0] - r || p[0] > tr.hi[0] + r || p[1] < tr.lo[1] - r || p[1] > tr.hi[1] + r ||
+                    p[2] < tr.lo[2] - r || p[2] > tr.hi[2] + r) return;
+                float q[3];
+                closest(tr, p, q);
+                const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist >= r || dist < 1e-3f) return;
+                const float k = (r - dist) / dist;
+                // The deepest surface's push, plus the others' along what's left.
+                if (r - dist > deepest) deepest = r - dist;
+                push[0] += dx * k;
+                push[1] += dy * k;
+                push[2] += dz * k;
+            };
             for (int z = c; z <= d; z++) {
                 for (int x = a; x <= b; x++) {
                     for (int t : cells[size_t(z) * w + x]) {
                         if (stamp[t] == stampNow) continue;
                         stamp[t] = stampNow;
-                        const Tri& tr = tris[t];
-                        if (p[0] < tr.lo[0] - r || p[0] > tr.hi[0] + r || p[1] < tr.lo[1] - r || p[1] > tr.hi[1] + r ||
-                            p[2] < tr.lo[2] - r || p[2] > tr.hi[2] + r) continue;
-                        float q[3];
-                        closest(tr, p, q);
-                        const float dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
-                        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                        if (dist >= r || dist < 1e-3f) continue;
-                        const float k = (r - dist) / dist;
-                        // The deepest surface's push, plus the others' along what's left.
-                        if (r - dist > deepest) deepest = r - dist;
-                        push[0] += dx * k;
-                        push[1] += dy * k;
-                        push[2] += dz * k;
+                        add(tris[t]);
                     }
                 }
             }
+            forProps(p, p, r, add);
             const float len = std::sqrt(push[0] * push[0] + push[1] * push[1] + push[2] * push[2]);
             if (len < 0.5f) break;
             const float scale = len > deepest ? deepest / len : 1.0f;   // never more than the deepest
@@ -399,33 +495,39 @@ struct Collision {
         const float xlo = std::min(p[0], q[0]), xhi = std::max(p[0], q[0]);
         const float zlo = std::min(p[2], q[2]), zhi = std::max(p[2], q[2]);
         float best = 2.0f;
-        for (int z = c; z <= d; z++) {
-            for (int x = a; x <= b; x++) {
-                for (int t : cells[size_t(z) * w + x]) {
-                    if (stamp[t] == stampNow) continue;
-                    stamp[t] = stampNow;
-                    const Tri& tr = tris[t];
+        auto hit = [&](const Tri& tr) {
                     if (tr.hi[0] < xlo || tr.lo[0] > xhi || tr.hi[1] < ylo || tr.lo[1] > yhi ||
-                        tr.hi[2] < zlo || tr.lo[2] > zhi) continue;
+                        tr.hi[2] < zlo || tr.lo[2] > zhi) return;
                     // Moller-Trumbore, both sides.
                     const float h0 = dir[1] * tr.e2[2] - dir[2] * tr.e2[1];
                     const float h1 = dir[2] * tr.e2[0] - dir[0] * tr.e2[2];
                     const float h2 = dir[0] * tr.e2[1] - dir[1] * tr.e2[0];
                     const float det = tr.e1[0] * h0 + tr.e1[1] * h1 + tr.e1[2] * h2;
-                    if (std::fabs(det) < 1e-6f) continue;
+                    if (std::fabs(det) < 1e-6f) return;
                     const float inv = 1.0f / det;
                     const float s0 = p[0] - tr.v0[0], s1 = p[1] - tr.v0[1], s2 = p[2] - tr.v0[2];
                     const float u = (s0 * h0 + s1 * h1 + s2 * h2) * inv;
-                    if (u < 0.0f || u > 1.0f) continue;
+                    if (u < 0.0f || u > 1.0f) return;
                     const float q0 = s1 * tr.e1[2] - s2 * tr.e1[1];
                     const float q1 = s2 * tr.e1[0] - s0 * tr.e1[2];
                     const float q2 = s0 * tr.e1[1] - s1 * tr.e1[0];
                     const float v = (dir[0] * q0 + dir[1] * q1 + dir[2] * q2) * inv;
-                    if (v < 0.0f || u + v > 1.0f) continue;
+                    if (v < 0.0f || u + v > 1.0f) return;
                     const float tt = (tr.e2[0] * q0 + tr.e2[1] * q1 + tr.e2[2] * q2) * inv;
                     if (tt >= 0.0f && tt <= 1.0f && tt < best) best = tt;
+        };
+        for (int z = c; z <= d; z++) {
+            for (int x = a; x <= b; x++) {
+                for (int t : cells[size_t(z) * w + x]) {
+                    if (stamp[t] == stampNow) continue;
+                    stamp[t] = stampNow;
+                    hit(tris[t]);
                 }
             }
+        }
+        {
+            const float lo[3] = { xlo, ylo, zlo }, hi[3] = { xhi, yhi, zhi };
+            forProps(lo, hi, 0.0f, hit);
         }
         return best;
     }
@@ -491,6 +593,9 @@ bool g_banjo_last_valid = false;
 float g_speed = 0.0f;            // horizontal, units a second
 float g_heading = 0.0f;          // the way Banjo last ran (degrees, same convention as the yaw)
 bool g_heading_valid = false;
+float g_water_y = 0.0f, g_water_left = 0.0f;   // the water's surface, roughly (0.9.106)
+bool g_water_valid = false;
+float g_water_shift = 0.0f;
 float g_vspeed = 0.0f;           // vertical, units a second (smoothed)
 PlayerState g_player;            // Banjo's movement state this frame (0.9.105)
 uint32_t g_logged_state = 0;
@@ -546,6 +651,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     const float dt60 = dt * 60.0f;   // DK64's frame delta units
 
     g_col.update(rdram);
+    g_col.updateProps(rdram, banjo);
 
     // What Banjo is doing (0.9.105): swimming, flying, climbing, ... from the game's own state.
     g_player = read_player(rdram);
@@ -1054,6 +1160,35 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     // the line from Banjo only grazed, a tunnel roof or a house's eaves (0.9.92: glitches 1 and
     // 2 showed the camera inside the hedge and inside the tree house).
     g_col.pushOut(shown, kCamRoom);
+    // The water's surface (0.9.106): with the eye right at it, the picture flips between the
+    // underwater tint and the open air as it bobs. The surface isn't in the game's player data,
+    // so it's taken as the highest Banjo has been while swimming (paddling on top); the eye
+    // keeps clear of it on Banjo's side.
+    if (g_player.swimming()) {
+        if (!g_water_valid || banjo[1] > g_water_y) g_water_y = banjo[1];
+        g_water_valid = true;
+        g_water_left = 0.0f;
+    } else if (g_water_valid) {
+        g_water_left += dt60;
+        if (g_water_left > 120.0f) g_water_valid = false;
+    }
+    {
+        float want = 0.0f;   // how far to move the eye up (+) or down (-), eased in and out
+        if (g_water_valid && g_player.swimming()) {
+            const float surface = g_water_y + 20.0f;
+            const bool under = banjo[1] < surface - 120.0f;
+            const float band = 70.0f;
+            float to[3] = { shown[0], shown[1], shown[2] };
+            if (under && shown[1] > surface - band) to[1] = surface - band;
+            else if (!under && shown[1] < surface + band) to[1] = surface + band;
+            if (to[1] != shown[1] && g_col.trace(shown, to) > 1.0f) want = to[1] - shown[1];
+        }
+        g_water_shift += (want - g_water_shift) * clampf(0.25f * dt60, 0.0f, 1.0f);
+        if (std::fabs(g_water_shift) > 0.5f) {
+            float to[3] = { shown[0], shown[1] + g_water_shift, shown[2] };
+            if (g_col.trace(shown, to) > 1.0f) shown[1] = to[1];
+        }
+    }
     std::memcpy(g_out_eye, shown, sizeof g_out_eye);
     std::memcpy(g_out_focus, g_focus, sizeof g_out_focus);
     g_out_valid = true;

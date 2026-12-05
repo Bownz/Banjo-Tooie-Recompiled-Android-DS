@@ -24,6 +24,7 @@
 // 0x80081F5C replaces that tail with a call back into this function.
 
 #include <atomic>
+#include <mutex>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1282,7 +1283,7 @@ uint32_t all_model_transform_id(uint32_t model) {
 // turns this off for comparison.
 constexpr uint32_t kObjectIdBase = 0x30000000U;
 constexpr uint32_t kObjectIdSlots = 4096U;   // ids 0x30000000 .. 0x300FFF00
-struct ObjectIdSlot { uint32_t pos; uint32_t model; uint32_t nth; uint32_t last_frame; };
+struct ObjectIdSlot { uint32_t pos; uint32_t model; uint32_t nth; uint32_t last_frame; float at[3]; };
 ObjectIdSlot g_object_ids[kObjectIdSlots] = {};
 struct ObjectCount { uint32_t pos; uint32_t model; uint32_t count; };
 constexpr uint32_t kObjectCountSlots = 2048U;
@@ -1292,8 +1293,9 @@ thread_local uint32_t g_model_pos = 0;   // func_800DE498's position argument, t
 thread_local uint32_t g_model_sp = 0;
 uint32_t g_frame_object_groups = 0;
 uint64_t g_window_object_groups = 0;
+uint64_t g_window_object_jumps = 0;   // objects that warped or respawned: drawn fresh, not blended
 
-uint32_t object_transform_id(uint32_t pos, uint32_t model, uint32_t sp) {
+uint32_t object_transform_id(uint8_t* rdram, uint32_t pos, uint32_t model, uint32_t sp) {
     if (pos == 0U || !in_rdram(pos, 12U)) {
         return 0U;
     }
@@ -1328,24 +1330,44 @@ uint32_t object_transform_id(uint32_t pos, uint32_t model, uint32_t sp) {
     }
     // The id: a slot in a table that remembers each (position, model, nth) while it keeps being
     // drawn; a slot not drawn for 30 game frames can be given to something new.
+    // Where it is now. An object that moved further than anything walks or flies in one game
+    // frame warped, or its memory was reused by something that just spawned (the Banjo-Kazooie
+    // engine reuses actor slots): it gets a new id, so RT64 draws it fresh instead of sliding it
+    // across the gap (0.9.106).
+    float at[3];
+    for (int k = 0; k < 3; ++k) {
+        const uint32_t bits = read_word(rdram, pos + 4U * k);
+        std::memcpy(&at[k], &bits, sizeof(float));
+    }
     const uint32_t h = ((pos >> 2) * 2654435761U ^ (model >> 3) ^ (nth * 0x9E37U)) & (kObjectIdSlots - 1U);
     uint32_t reuse = UINT32_MAX;
+    uint32_t skip = UINT32_MAX;
     for (uint32_t probe = 0; probe < 24U; ++probe) {
         const uint32_t i = (h + probe) & (kObjectIdSlots - 1U);
         ObjectIdSlot& slot = g_object_ids[i];
         if (slot.pos == pos && slot.model == model && slot.nth == nth) {
-            slot.last_frame = frame;
-            return kObjectIdBase + i * 0x100U;
+            const float dx = at[0] - slot.at[0], dy = at[1] - slot.at[1], dz = at[2] - slot.at[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            const bool jumped = !(d2 <= 500.0f * 500.0f) && (frame - slot.last_frame) <= 2U;
+            if (!jumped) {
+                slot.last_frame = frame;
+                std::memcpy(slot.at, at, sizeof(at));
+                return kObjectIdBase + i * 0x100U;
+            }
+            slot.pos = 0U;   // let it go; take another slot below
+            skip = i;
+            ++g_window_object_jumps;
+            continue;
         }
         const bool free = slot.pos == 0U || (frame - slot.last_frame) > 30U;
-        if (free && reuse == UINT32_MAX) {
+        if (free && reuse == UINT32_MAX && i != skip) {
             reuse = i;
         }
     }
     if (reuse == UINT32_MAX) {
         return 0U;
     }
-    g_object_ids[reuse] = { pos, model, nth, frame };
+    g_object_ids[reuse] = { pos, model, nth, frame, { at[0], at[1], at[2] } };
     return kObjectIdBase + reuse * 0x100U;
 }
 
@@ -1740,11 +1762,13 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
             const uint32_t mismatch = g_bt_rt64_projection_mismatches.load(std::memory_order_relaxed);
             static uint32_t lastTeleports = 0;
             const uint32_t teleports = g_bt_rt64_teleports.load(std::memory_order_relaxed);
-            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d), objects with ids %.1f per frame\n",
+            std::fprintf(stderr, "Perf camera: turning %d of %zu game frames, uneven steps %d, stops mid-turn %d, biggest step %.1f deg | rendered with the camera blended %u, not blended %u, projection mismatches %u | teleports (objects not blended) %u | models tagged %.1f per frame (mode %d), objects with ids %.1f per frame, warped/respawned %llu\n",
                          turning, yawSteps.size(), uneven, stops, maxStep,
                          lerped - lastLerped, notLerped - lastNotLerped, mismatch - lastMismatch, teleports - lastTeleports,
                          gaps.empty() ? 0.0 : double(g_window_model_groups) / double(gaps.size()), g_bt_interp_mode.load(std::memory_order_relaxed),
-                         gaps.empty() ? 0.0 : double(g_window_object_groups) / double(gaps.size()));
+                         gaps.empty() ? 0.0 : double(g_window_object_groups) / double(gaps.size()),
+                         (unsigned long long)g_window_object_jumps);
+            g_window_object_jumps = 0;
             g_window_model_groups = 0;
             g_window_object_groups = 0;
             lastLerped = lerped; lastNotLerped = notLerped; lastMismatch = mismatch; lastTeleports = teleports;
@@ -1908,10 +1932,59 @@ extern "C" void tooie_rt64_player_scope(uint8_t* rdram, recomp_context* ctx,
 // the player's model, or the sky layer the draw loop is on.
 // func_800DE498's entry (0x800DE4A4, just after `or $s0, $a1, $zero`): its position argument,
 // for the object id at the root hook further down the same call.
+// Props for the Analog Camera (0.9.106): every model drawn this frame that carries its own
+// collision list (rocks, tents, crates, silos, ... but not Banjo, enemies or the sky), with where
+// it was drawn. func_800DE498(gfx, f32 pos[3], f32 rot[3], f32 scale, f32* ?, model): at this hook
+// the frame is 0xF8 deep, so the model is the caller's fifth argument at sp + 0x10C. A model is
+// Banjo-Kazooie's format (magic 0xB; vertex list at +0x10, collision list at +0x1C, the same as
+// the map's). The camera reads the last complete frame's list.
+namespace {
+struct BtPropDrawC { float pos[3]; float rot[3]; float scale; uint32_t model; };
+std::mutex g_prop_mutex;
+std::vector<BtPropDrawC> g_props_building, g_props_done;
+uint32_t g_props_frame = 0;
+}
+extern "C" int bt_prop_draws(void* out, int max) {
+    std::lock_guard<std::mutex> lock(g_prop_mutex);
+    const int n = std::min<int>(max, int(g_props_done.size()));
+    if (n > 0) std::memcpy(out, g_props_done.data(), sizeof(BtPropDrawC) * size_t(n));
+    return n;
+}
+static void record_prop_draw(uint8_t* rdram, recomp_context* ctx) {
+    if (g_player_scope_depth != 0U || g_sky_draw_depth != 0U) return;
+    const uint32_t pos = static_cast<uint32_t>(ctx->r5);
+    const uint32_t model = static_cast<uint32_t>(MEM_W(0x10CU, ctx->r29));
+    const uint32_t frame = g_model_frame.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_prop_mutex);
+    if (frame != g_props_frame) {
+        g_props_done.swap(g_props_building);
+        g_props_building.clear();
+        g_props_frame = frame;
+    }
+    if (pos == 0U || !in_rdram(pos, 12U) || !in_rdram(model, 0x20U) || g_props_building.size() >= 256U) return;
+    if (read_word(rdram, model) != 0xBU) return;
+    const uint32_t col = read_word(rdram, model + 0x1CU);
+    if (col == 0U || col > 0x100000U) return;
+    BtPropDrawC d{};
+    auto rf = [&](uint32_t a) { const uint32_t bits = read_word(rdram, a); float f; std::memcpy(&f, &bits, 4); return f; };
+    for (int k = 0; k < 3; ++k) d.pos[k] = rf(pos + 4U * k);
+    const uint32_t rot = static_cast<uint32_t>(ctx->r6);
+    if (rot != 0U && in_rdram(rot, 12U)) {
+        for (int k = 0; k < 3; ++k) d.rot[k] = rf(rot + 4U * k);
+    }
+    const uint32_t sbits = static_cast<uint32_t>(ctx->r7);
+    std::memcpy(&d.scale, &sbits, 4);
+    if (!(d.scale > 0.01f && d.scale < 100.0f)) d.scale = 1.0f;
+    for (float v : d.pos) if (!std::isfinite(v)) return;
+    for (float& v : d.rot) if (!std::isfinite(v)) v = 0.0f;
+    d.model = model;
+    g_props_building.push_back(d);
+}
+
 extern "C" void tooie_rt64_model_pos(uint8_t* rdram, recomp_context* ctx) {
-    (void)rdram;
     g_model_pos = static_cast<uint32_t>(ctx->r5);
     g_model_sp = static_cast<uint32_t>(ctx->r29);
+    record_prop_draw(rdram, ctx);
 }
 
 extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
@@ -1966,7 +2039,7 @@ extern "C" void tooie_rt64_push_player_root(uint8_t* rdram,
 
     scope.transform_id = in_player ? player_model_transform_id(g_player_key, model)
                        : tag_all  ? all_model_transform_id(model)
-                                  : object_transform_id(g_model_pos, model, g_model_sp);
+                                  : object_transform_id(rdram, g_model_pos, model, g_model_sp);
     if (scope.transform_id == 0U) {
         return;
     }
