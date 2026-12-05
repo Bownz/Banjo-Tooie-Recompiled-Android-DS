@@ -469,7 +469,7 @@ index d7caa12..bc247dc 100644
                  break;
              }
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 80703c0..da8933f 100644
+index 80703c0..773f752 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -9,7 +9,11 @@
@@ -500,7 +500,7 @@ index 80703c0..da8933f 100644
  // Counts the projection ids RT64 actually saw, bucketed by kind. The point is
  // to distinguish "the game emitted the tags" from "RT64 received them": an
  // append into a display list can return success and still be overwritten by the
-@@ -412,6 +425,156 @@ namespace RT64 {
+@@ -412,6 +425,172 @@ namespace RT64 {
          matchScenes(perspectiveScenes, prevFrame.perspectiveScenes);
          matchScenes(orthographicScenes, prevFrame.orthographicScenes);
  
@@ -511,6 +511,7 @@ index 80703c0..da8933f 100644
 +        // it's drawn unblended against the blended camera: a flick. Pair what's left by the same
 +        // vertex count and the nearest position, within 300 units.
 +        static std::atomic<uint32_t> btSecondChance{0};
++        static std::atomic<uint32_t> btSecondAmbiguous{0};
 +        for (uint32_t w = 0; (w < workloads.size()) && (w < prevFrame.workloads.size()); w++) {
 +            Workload &cw = workloadQueue.workloads[workloads[w]];
 +            const Workload &pw = workloadQueue.workloads[prevFrame.workloads[w]];
@@ -541,8 +542,15 @@ index 80703c0..da8933f 100644
 +                    continue;
 +                }
 +
++                // 0.9.96: and only when there's ONE candidate in range. An animated enemy's bones
++                // are separate transforms within 40 units of each other, and left and right limbs
++                // share a vertex count; when its draw changed (a jump) and the exact pairing
++                // missed, the nearest same-count bone could be the other limb, blended across for
++                // a frame: the user's "when the enemies jump up there's a slight mismatch on them"
++                // (Glitter Gulch Mine, 4 Dec: 91-155 second-chance pairs per 5 s there).
 +                const float *cpos = cw.drawData.worldTransforms[t][3];
 +                uint32_t best = UINT32_MAX;
++                uint32_t candidates = 0;
 +                float bestDist = 40.0f * 40.0f;
 +                for (uint32_t q = 0; (q < cm.prevTransformsMapped.size()) && (q < pw.drawData.worldTransformGroups.size()); q++) {
 +                    if (cm.prevTransformsMapped[q]) {
@@ -557,10 +565,18 @@ index 80703c0..da8933f 100644
 +                    const float *ppos = pw.drawData.worldTransforms[q][3];
 +                    const float dx = cpos[0] - ppos[0], dy = cpos[1] - ppos[1], dz = cpos[2] - ppos[2];
 +                    const float d = dx * dx + dy * dy + dz * dz;
++                    if (d < 40.0f * 40.0f) {
++                        candidates++;
++                    }
 +                    if (d < bestDist) {
 +                        bestDist = d;
 +                        best = q;
 +                    }
++                }
++
++                if (candidates > 1) {
++                    btSecondAmbiguous.fetch_add(1, std::memory_order_relaxed);
++                    best = UINT32_MAX;
 +                }
 +
 +                if (best != UINT32_MAX) {
@@ -645,10 +661,10 @@ index 80703c0..da8933f 100644
 +            if (btNow - btWindow >= std::chrono::seconds(5)) {
 +                btWindow = btNow;
 +                const uint32_t btChanged = g_bt_rt64_vertex_changed.exchange(0, std::memory_order_relaxed);
-+                fprintf(stdout, "Perf matching: %llu game frames, %.1f untagged objects per frame, %.2f not paired per frame, %.2f left over per frame, frames with both %llu | paired with changed vertices %.2f per frame, blended %s | second-chance pairs %u\n",
++                fprintf(stdout, "Perf matching: %llu game frames, %.1f untagged objects per frame, %.2f not paired per frame, %.2f left over per frame, frames with both %llu | paired with changed vertices %.2f per frame, blended %s | second-chance pairs %u, ambiguous %u\n",
 +                    (unsigned long long)btFrames, btFrames ? double(btAuto) / double(btFrames) : 0.0, btFrames ? double(btMissed) / double(btFrames) : 0.0,
 +                    btFrames ? double(btLeft) / double(btFrames) : 0.0, (unsigned long long)btBothFrames,
-+                    btFrames ? double(btChanged) / double(btFrames) : 0.0, g_bt_rt64_blend_vertices.load(std::memory_order_relaxed) ? "yes" : "no", btSecondChance.exchange(0));
++                    btFrames ? double(btChanged) / double(btFrames) : 0.0, g_bt_rt64_blend_vertices.load(std::memory_order_relaxed) ? "yes" : "no", btSecondChance.exchange(0), btSecondAmbiguous.exchange(0));
 +                fflush(stdout);
 +                btFrames = btAuto = btMissed = btLeft = btBothFrames = 0;
 +            }
@@ -657,7 +673,7 @@ index 80703c0..da8933f 100644
          if (!workloadsModified.empty()) {
              thread_local std::vector<BufferUploader::Upload> uploads;
              uploads.clear();
-@@ -566,9 +729,35 @@ namespace RT64 {
+@@ -566,9 +745,35 @@ namespace RT64 {
          lookAtCheckSet.clear();
  
          // Traverse the map and fill the set with all the combinations of transforms to check.
@@ -696,7 +712,7 @@ index 80703c0..da8933f 100644
                  const GameIndices::Projection &curProjIndices = curScene.projections[curIt.second.sceneProjIndex];
                  const Workload &curWorkload = workloadQueue.workloads[curProjIndices.workloadIndex];
                  const FramebufferPair &curFbPair = curWorkload.fbPairs[curProjIndices.fbPairIndex];
-@@ -620,6 +809,9 @@ namespace RT64 {
+@@ -620,6 +825,9 @@ namespace RT64 {
                      lookAtCheckSet.emplace(curLookAtIndex, prevLookAtIndex);
                  }
              }
@@ -706,7 +722,7 @@ index 80703c0..da8933f 100644
          }
  
          // Compute all the differences between transforms and insert them into a vector that will be sorted according to the differences.
-@@ -629,7 +821,46 @@ namespace RT64 {
+@@ -629,7 +837,46 @@ namespace RT64 {
          const RigidBody *prevRigidBody;
          const hlslpp::float4x4 &firstCurViewProj = firstCurWorkload.drawData.viewProjTransforms[firstCurProj.transformsIndex];
          const hlslpp::float4x4 &firstPrevViewProj = firstPrevWorkload.drawData.viewProjTransforms[firstPrevProj.transformsIndex];
@@ -754,7 +770,7 @@ index 80703c0..da8933f 100644
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
              prevRigidBody = (firstPrevWorkloadMap != nullptr) ? &firstPrevWorkloadMap->transforms[indices.second].rigidBody : nullptr;
-@@ -781,14 +1012,26 @@ namespace RT64 {
+@@ -781,14 +1028,26 @@ namespace RT64 {
          uint32_t curVertexCount = curWorkload.drawData.worldTransformVertexCount(curTransformIndex);
          uint32_t prevVertexIndex = prevWorkload.drawData.worldTransformVertexIndices[prevTransformIndex];
          uint32_t prevVertexCount = prevWorkload.drawData.worldTransformVertexCount(prevTransformIndex);
@@ -783,7 +799,7 @@ index 80703c0..da8933f 100644
                  const float *curPosFloatsRef = &curPosFloats[curVertexIndex * 3];
                  const float *prevPosFloatsRef = &prevPosFloats[prevVertexIndex * 3];
                  float *curVelFloatsRef = &curVelFloats[curVertexIndex * 3];
-@@ -845,7 +1088,11 @@ namespace RT64 {
+@@ -845,7 +1104,11 @@ namespace RT64 {
                  matrixIdHash = matrixIdHash * 33 ^ group.matrixId;
  
                  const bool usesIdWithAutoOrdering = (group.matrixId != G_EX_ID_AUTO) && (group.matrixId != G_EX_ID_IGNORE) && (group.ordering == G_EX_ORDER_AUTO);
