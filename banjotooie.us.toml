@@ -472,6 +472,13 @@ func = "func_800F1988"
 before_vram = 0x800F1988
 text = "tooie_unit_normal(rdram, ctx);"
 
+# Banjo's shadow, just before it's drawn (func_800DE448(pos, rot, scale, 0, model 0x637)): logs
+# and flattens a tilt the silo rim still produced in 0.9.108 (0.9.110).
+[[patches.hook]]
+func = "func_800A5DB0"
+before_vram = 0x800A5EA8
+text = "tooie_shadow_draw(rdram, ctx);"
+
 # Video > Draw Distance: the small-model cull distance (50 x size) times 2 or 4 (0.9.109).
 [[patches.hook]]
 func = "func_800DE498"

@@ -3367,6 +3367,7 @@ RECOMP_FUNC void func_800A5DB0(uint8_t* rdram, recomp_context* ctx) {
     ctx->r6 = MEM_W(ctx->r29, 0X48);
     // 0x800A5EA4: or          $a3, $zero, $zero
     ctx->r7 = 0 | 0;
+    tooie_shadow_draw(rdram, ctx);
     // 0x800A5EA8: jal         0x800DE448
     // 0x800A5EAC: sw          $v0, 0x10($sp)
     MEM_W(0X10, ctx->r29) = ctx->r2;

@@ -107,6 +107,7 @@ void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx);
 // Banjo's shadow: a steep floor normal (a silo's rim, a wall) taken as straight up (0.9.103).
 void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx);
 void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx);
+void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx);
 void tooie_draw_distance(uint8_t* rdram, recomp_context* ctx);
 void tooie_model_lod(uint8_t* rdram, recomp_context* ctx);
 // Diagnostics (0.9.90): which of func_800A4878's checks kept the camera from turning this frame

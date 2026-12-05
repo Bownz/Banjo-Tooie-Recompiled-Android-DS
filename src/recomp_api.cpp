@@ -24,6 +24,9 @@
 // 0x80081F5C replaces that tail with a call back into this function.
 
 #include <atomic>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <mutex>
 #include <algorithm>
 #include <chrono>
@@ -1667,6 +1670,42 @@ extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
         MEM_W(i * 4, scratch) = (int32_t)w;
     }
     ctx->r4 = scratch;
+}
+
+// Banjo's shadow just before it's drawn (func_800A5DB0 at 0x800A5EA8: $a0 = position, this + 4;
+// $a1 = rotation f32[3] (tilt, yaw, 0); $a2 = scale). 0.9.108 still showed a long thin dark
+// streak rising from a silo's rim (user video, 5 Dec 00:01), in many frames in a row while Banjo
+// stood on the rim. Whatever the cause, a shadow lies on the ground: a tilt over 40 degrees is
+// flattened. Anything unusual (tilt, scale, a floor far from Banjo) is logged, rate-limited, so
+// the next log shows exactly what the game asked for.
+extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
+    const gpr pos = ctx->r4, rot = ctx->r5;
+    if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U || (static_cast<uint32_t>(rot) & 0xFF800003U) != 0x80000000U) return;
+    float r[3] = { rf(rot), rf(ADD32(rot, 4)), rf(ADD32(rot, 8)) };
+    float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
+    float scale; { const uint32_t w = (uint32_t)ctx->r6; std::memcpy(&scale, &w, 4); }
+    const float floorY = rf(ADD32(pos, 0x20));   // this + 0x24
+    const float banjoY = rf(static_cast<gpr>(static_cast<int32_t>(0x80136F54U)));
+    auto wrap = [](float a) { if (!std::isfinite(a)) return 999.0f; a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; };
+    const bool steep = std::fabs(wrap(r[0])) > 40.0f || std::fabs(wrap(r[2])) > 40.0f;
+    const bool odd = steep || !(scale > 0.0f && scale < 1.5f) || std::fabs(p[1] - banjoY) > 400.0f;
+    static int logged = 0;
+    if (odd && logged < 40) {
+        logged++;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "BTShadow", "shadow: rot %.1f %.1f %.1f scale %.3f pos %.0f %.0f %.0f floor %.0f banjo y %.0f%s",
+                            r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : "");
+#endif
+        std::fprintf(stderr, "[shadow] rot %.1f %.1f %.1f scale %.3f pos %.0f %.0f %.0f floor %.0f banjo y %.0f%s\n",
+                     r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : "");
+    }
+    if (steep) {
+        const float zero = 0.0f;
+        uint32_t w; std::memcpy(&w, &zero, 4);
+        MEM_W(0, rot) = (int32_t)w;
+        MEM_W(8, rot) = (int32_t)w;
+    }
 }
 
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
