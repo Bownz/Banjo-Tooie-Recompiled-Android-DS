@@ -493,6 +493,15 @@ func = "func_800DD214"
 before_vram = 0x800DD298
 text = "tooie_model_lod(rdram, ctx);"
 
+# Video > Full 30 FPS: func_80015178 sets the VI frame divisor (0x8007913C; 2 = 30 fps). Some
+# areas ask for 3 (20 fps, the N64 couldn't keep up there; func_800C73A4 sets it per area).
+# The game's timing is by measured frame time (Banjo-Kazooie's time.c), so 30 there is just
+# smoother (0.9.115). Minigames that ask for 4 (the Fantasy cannon) are left alone.
+[[patches.hook]]
+func = "func_80015178"
+before_vram = 0x80015178
+text = "tooie_frame_divisor(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_80111154"
 before_vram = 0x8011117C

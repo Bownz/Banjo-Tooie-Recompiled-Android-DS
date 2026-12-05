@@ -1770,6 +1770,43 @@ extern "C" void tooie_model_lod(uint8_t* rdram, recomp_context* ctx) {
     if (g_bt_model_detail.load(std::memory_order_relaxed) <= 0) return;
     ctx->f0.fl *= (1.0f / 16.0f);
 }
+// Video > Game Frame Rate (0.9.115): see banjotooie.us.toml (func_80015178). 0 Original;
+// 1 "30 Everywhere": an area asking for 20 fps (divisor 3) gets 30 (divisor 2); 2 "60
+// (Experimental)": 20 and 30 both become 60 (divisor 1). The game's logic is timed by the real
+// frame time (Banjo-Kazooie's time.c: delta = VI frames elapsed / 60), so it shouldn't speed up,
+// but anything counted in frames would. Minigames asking for 15 (4) are left alone.
+static std::atomic<int> g_bt_frame_rate{ 1 };
+static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last asked for
+extern "C" void bt_set_full_30(int mode) { g_bt_frame_rate.store(mode); }
+static uint32_t bt_divisor_for(uint32_t asked) {
+    const int mode = g_bt_frame_rate.load(std::memory_order_relaxed);
+    if (mode == 1 && asked == 3U) return 2U;
+    if (mode == 2 && (asked == 2U || asked == 3U)) return 1U;
+    return asked;
+}
+// Once a frame (tooie_rt64_begin_frame): the setting applies at once, not only at the next area.
+void bt_apply_frame_rate(uint8_t* rdram, uint32_t current) {
+    const uint32_t asked = g_bt_divisor_asked.load(std::memory_order_relaxed);
+    if (asked == 0U) return;
+    const uint32_t want = bt_divisor_for(asked);
+    if (want != current) {
+        MEM_W(0, static_cast<gpr>(static_cast<int32_t>(0x8007913CU))) = static_cast<int32_t>(want);
+    }
+}
+extern "C" void tooie_frame_divisor(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    const uint32_t asked = static_cast<uint32_t>(ctx->r4);
+    g_bt_divisor_asked.store(asked, std::memory_order_relaxed);
+    const uint32_t want = bt_divisor_for(asked);
+    static int logged = 0;
+    if (want != asked) {
+        ctx->r4 = want;
+        if (logged < 8) {
+            logged++;
+            std::fprintf(stderr, "[fps] the game asked for divisor %u (%u fps): running at %u fps\n", asked, 60U / asked, 60U / want);
+        }
+    }
+}
 static std::atomic<bool> g_bt_always_detailed{ false };
 extern "C" void bt_set_always_detailed(int on) { g_bt_always_detailed.store(on != 0); }
 
@@ -1991,6 +2028,7 @@ extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     // Tooie's VI manager keeps its current frame divisor at 0x8007913C: 2 for
     // the usual 30 Hz, 3 for the 20 Hz some overlays select. Report the rate
     // the game is actually running at, which is what RT64 interpolates from.
+    bt_apply_frame_rate(rdram, read_word(rdram, kViRetraceInterval));
     const uint32_t divisor = read_word(rdram, kViRetraceInterval);
     const uint32_t vi_rate =
         (divisor > 0U && divisor <= 60U) ? 60U / divisor : 30U;

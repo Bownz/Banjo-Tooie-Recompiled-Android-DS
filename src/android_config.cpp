@@ -63,6 +63,7 @@ extern "C" void bt_android_set_live_log(int on);              // android/jni/per
 extern "C" void bt_set_always_detailed(int on);               // src/recomp_api.cpp, 0.9.75
 extern "C" void bt_set_draw_distance(int level);              // src/recomp_api.cpp, 0.9.109
 extern "C" void bt_set_model_detail(int level);               // src/recomp_api.cpp, 0.9.109
+extern "C" void bt_set_full_30(int on);                       // src/recomp_api.cpp, 0.9.115
 
 
 namespace {
@@ -942,6 +943,27 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 bt_set_model_detail(int(std::get<uint32_t>(cur)));
             });
+        static EnumOptionVector full30_options = {
+            {0u, "Original", "Original"},
+            {1u, "30 Everywhere", "30 Everywhere"},
+            {2u, "60 Experimental", "60 (Experimental)"},
+        };
+        graphics_config.add_enum_option(
+            "android_full_30",
+            "Game Frame Rate",
+            "How often the game itself runs (the 60 FPS smoothing works on top of this). "
+            "Original: 30 frames a second, and 20 in the places the N64 couldn't keep up. "
+            "30 Everywhere: those places run at 30 too, as smooth as the rest. "
+            "60 (Experimental): the game runs at 60, with no smoothing needed; the game times "
+            "things by real time, but anything that counts frames would run fast. Try it and "
+            "switch back if something seems off.",
+            full30_options,
+            1u
+        );
+        graphics_config.add_option_change_callback("android_full_30",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                bt_set_full_30(int(std::get<uint32_t>(cur)));
+            });
         graphics_config.add_enum_option(
             "android_glitch_capture",
             "Glitch Capture",
@@ -1111,6 +1133,12 @@ void bt::android::after_config_loaded() {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_model_detail");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
             bt_set_model_detail(int(*value));
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_full_30");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            bt_set_full_30(int(*value));
         }
     }
     {
