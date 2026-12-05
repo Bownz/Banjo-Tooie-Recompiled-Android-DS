@@ -168,10 +168,9 @@ final class GlitchReporter {
         lastReportUptime = now;
 
         // The game's memory (the probe's Mark), on this thread like the Mark button.
-        final int mark = GameState.probeMark(app);
-        // A report only needs the snapshot: don't leave the probe's change counter running for
-        // the rest of the session (it compares all 8 MB of memory 10 times a second; 0.9.114).
-        GameState.probeSampling(false);
+        // A report only needs the snapshot: not the probe's 8 MB comparisons (Mark's), nor its
+        // change counter left running for the rest of the session (0.9.114, 0.9.117).
+        final int mark = GameState.snapshot(app);
         float[] p = GameState.position();
         final String where = String.format(Locale.US, "area 0x%X at %s", GameState.area(),
             p != null ? String.format(Locale.US, "%.0f %.0f %.0f", p[0], p[1], p[2]) : "?");

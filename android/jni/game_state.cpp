@@ -651,6 +651,33 @@ Java_io_github_bownz_btrecomp_GameState_nativeProbeMark(JNIEnv* env, jclass, jst
     return mark;
 }
 
+// A glitch report's snapshot only (0.9.117): the copy is taken here, compressed on a background
+// thread, and none of the probe's 8 MB comparisons and reports run (they're for the Mark button).
+JNIEXPORT jint JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeSnapshot(JNIEnv* env, jclass, jstring dir) {
+    uint8_t* rdram = g_rdram.load();
+    if (rdram == nullptr || dir == nullptr) {
+        return -1;
+    }
+    std::lock_guard lock{ g_probe_mutex };
+    const int mark = ++g_marks;
+    const char* chars = env->GetStringUTFChars(dir, nullptr);
+    g_snapshot_dir = chars != nullptr ? chars : "";
+    if (chars != nullptr) {
+        env->ReleaseStringUTFChars(dir, chars);
+    }
+    if (g_snapshot_dir.empty()) {
+        return -1;
+    }
+    if (!g_snapshot_cleared) {
+        snapshot_clear_locked(g_snapshot_dir);
+        g_snapshot_cleared = true;
+    }
+    snapshot_save(g_snapshot_dir, mark, std::vector<uint8_t>(rdram, rdram + kRdramSize),
+        read_u32(rdram, kGameMode), read_u32(rdram, kGameFrameCount));
+    return mark;
+}
+
 } // extern "C"
 
 // One line of the game's state for the live debug log (perf_monitor.cpp): game frame counter,

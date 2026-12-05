@@ -77,6 +77,18 @@ final class GameState {
     }
 
     private static native void nativeProbeSampling(boolean on);
+    private static native int nativeSnapshot(String snapshotDir);
+
+    /** A snapshot of the game's memory only (glitch reports), numbered like Mark's; -1 if none. */
+    static int snapshot(android.content.Context context) {
+        java.io.File base = context.getExternalFilesDir(null);
+        String dir = base != null ? new java.io.File(base, "probe").getAbsolutePath() : null;
+        try {
+            return nativeSnapshot(dir);
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
+    }
 
     /** Turns the probe's change counter on or off (the Mark button turns it on; reports don't need it). */
     static void probeSampling(boolean on) {
