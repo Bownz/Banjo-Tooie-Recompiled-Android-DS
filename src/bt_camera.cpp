@@ -516,11 +516,18 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         const float horiz = std::sqrt(dx * dx + dz * dz);
         // The game's eye as seen from our focus point (Banjo's feet + kFocusUp).
         const float up = gameEye[1] - (banjo[1] + kFocusUp);
-        const bool followView = horiz >= 250.0f && horiz <= 3000.0f && up > -horiz;
+        // (0.9.99: and only once Banjo has landed. Out of a silo he's thrown up into the air, and
+        // 0.9.98 counted that movement as playing and started ours mid-flight, looking at the
+        // ground round the silo with him above the picture: the user's "weird silo angle",
+        // 4 Dec video. The game's own silo shot now plays out until he lands.)
+        float groundY = 0.0f;
+        const bool landed = !g_col.ready() ||
+            (g_col.floorBelow(banjo[0], banjo[1] + 30.0f, banjo[2], groundY) && banjo[1] - groundY < 25.0f);
+        const bool followView = landed && horiz >= 250.0f && horiz <= 3000.0f && up > -horiz;
         if (!followView && g_fresh_wait < 90u) {
             float sx = 0.0f, sy = 0.0f;
             bt_analog_camera_stick(&sx, &sy, nullptr);
-            const bool playing = g_speed > 150.0f || std::fabs(sx) > 0.3f || std::fabs(sy) > 0.3f;
+            const bool playing = (landed && g_speed > 150.0f) || std::fabs(sx) > 0.3f || std::fabs(sy) > 0.3f;
             if (!playing) {
                 g_fresh_wait++;
                 g_waiting = true;
