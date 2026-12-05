@@ -15,7 +15,7 @@ name: android
 on:
   workflow_dispatch:
   push:
-    branches: [ android-port ]
+    branches: [ android-port, android-improve ]
     paths-ignore: [ '**.md' ]
 
 concurrency:

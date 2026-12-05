@@ -815,6 +815,22 @@ static void bt_android_z_stick_buttons(uint16_t* buttons) {
     g_bt_stick_is_buttons.store(cActive || int32_t(windowUntil - now) > 0);
 }
 
+// First person (0.9.112): with the Analog Camera on, the right stick isn't the C buttons, and the
+// camera isn't ours in first person, so the right stick is free: it's added to the left stick,
+// so it looks and aims (the Breegull Blaster too). The game's state says when it's first person
+// (src/bt_camera.cpp, movement group 5).
+extern "C" int bt_player_first_person(void);   // src/bt_camera.cpp
+extern "C" int bt_fp_right_stick(void);        // src/android_config.cpp
+static void bt_android_first_person_aim(float* x, float* y) {
+    if (x == nullptr || y == nullptr || !bt_fp_right_stick() || !bt_analog_camera_stick(nullptr, nullptr, nullptr) ||
+        !bt_player_first_person()) return;
+    float rx = 0.0f, ry = 0.0f;
+    recompinput::get_right_analog(0, &rx, &ry);
+    if (std::hypot(rx, ry) < 0.12f) return;
+    *x = std::clamp(*x + rx, -1.0f, 1.0f);
+    *y = std::clamp(*y - ry, -1.0f, 1.0f);
+}
+
 extern "C" int bt_right_stick_is_buttons(void) {
     return g_bt_stick_is_buttons.load() ? 1 : 0;
 }
@@ -994,6 +1010,7 @@ int main(int argc, char** argv) {
             if (ok && player == 0 && buttons != nullptr) {
                 bt_android_z_stick_buttons(buttons);
                 bt_android_note_n64_buttons(*buttons);
+                bt_android_first_person_aim(x, y);
             }
             return ok;
         },

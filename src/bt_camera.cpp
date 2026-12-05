@@ -31,6 +31,7 @@
 #include <cstring>
 #include <vector>
 #include <chrono>
+#include <atomic>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -630,6 +631,7 @@ bool g_water_valid = false;
 float g_water_shift = 0.0f;
 float g_vspeed = 0.0f;           // vertical, units a second (smoothed)
 PlayerState g_player;            // Banjo's movement state this frame (0.9.105)
+std::atomic<bool> g_first_person{ false };   // read by the input thread (src/main.cpp)
 uint32_t g_logged_state = 0;
 int g_state_logs = 0;
 
@@ -687,6 +689,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
 
     // What Banjo is doing (0.9.105): swimming, flying, climbing, ... from the game's own state.
     g_player = read_player(rdram);
+    g_first_person.store(g_player.valid && g_player.group == kGroupFirstPerson);
     if (g_player.valid && (g_player.state != g_logged_state) && g_state_logs < 200) {
         g_logged_state = g_player.state;
         ++g_state_logs;
@@ -1266,6 +1269,8 @@ extern "C" void bt_camera_gate(int which) {
 }
 
 // The game's centre-camera button (func_800A4878 at 0x800A4910): swing behind Banjo.
+extern "C" int bt_player_first_person(void) { return g_first_person.load() ? 1 : 0; }
+
 extern "C" void bt_camera_recenter(void) {
     static uint32_t last = ~0u;
     g_allowed_frame = g_frame;

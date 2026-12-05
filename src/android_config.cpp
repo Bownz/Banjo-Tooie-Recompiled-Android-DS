@@ -104,6 +104,7 @@ namespace {
     std::atomic<bool> camera_invert_x{ false };
     std::atomic<bool> camera_assist{ true };     // Camera Assist (0.9.97): slopes, tunnels, obstructions
     std::atomic<int> camera_distance{ 1 };       // Camera Distance (0.9.101): 0 Steady, 1 Game's
+    std::atomic<bool> fp_right_stick{ true };    // First-Person Aim (0.9.112): the right stick looks/aims in first person
     std::atomic<bool> glitch_capture{ false };   // Video > Glitch Capture (GlitchReporter.java)
 
     std::filesystem::path config_file(const char* name) {
@@ -376,6 +377,20 @@ namespace {
         config.add_option_change_callback("android_camera_assist",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 camera_assist.store(std::get<uint32_t>(cur) == 1u);
+                save_touch_config(context);
+            });
+        config.add_enum_option(
+            "android_fp_right_stick",
+            "Right Stick Aims In First Person",
+            "With the Analog Camera on: in first person (looking around, aiming eggs, the Breegull "
+            "Blaster) the right stick looks and aims too, like a modern shooter. The left stick "
+            "still works as before.",
+            on_off,
+            1u
+        );
+        config.add_option_change_callback("android_fp_right_stick",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                fp_right_stick.store(std::get<uint32_t>(cur) == 1u);
                 save_touch_config(context);
             });
         config.add_enum_option(
@@ -885,7 +900,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             "Auto: as on the N64, Banjo and Kazooie switch to a simpler model when the camera is far "
             "away. Always Detailed: they keep their detailed model at any distance.",
             detail_options,
-            0u
+            1u
         );
         graphics_config.add_option_change_callback("android_player_detail",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
@@ -976,6 +991,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         option(t, "android_camera_invert"),
         option(t, "android_camera_assist"),
         option(t, "android_camera_distance"),
+        option(t, "android_fp_right_stick"),
         header("Touch"),
         option(t, "android_touch_controls"),
         edit_touch,
@@ -1243,6 +1259,10 @@ extern "C" int bt_camera_assist(void) {
 }
 
 // Camera Distance (0.9.101; src/bt_camera.cpp): 0 Steady, 1 Game's.
+extern "C" int bt_fp_right_stick(void) {
+    return fp_right_stick.load() ? 1 : 0;
+}
+
 extern "C" int bt_camera_distance_mode(void) {
     return camera_distance.load();
 }
