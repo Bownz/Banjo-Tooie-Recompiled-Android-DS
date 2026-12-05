@@ -1308,6 +1308,14 @@ extern "C" void bt_camera_gate(int which) {
 // The game's centre-camera button (func_800A4878 at 0x800A4910): swing behind Banjo.
 extern "C" int bt_player_first_person(void) { return g_first_person.load() ? 1 : 0; }
 
+// Every game frame, from tooie_rt64_begin_frame (0.9.119). The camera's own update only runs
+// while the game places its follow camera, which first person doesn't, so 0.9.112's flag never
+// turned on there.
+extern "C" void bt_camera_frame_begin(uint8_t* rdram) {
+    const PlayerState p = read_player(rdram);
+    g_first_person.store(p.valid && p.group == kGroupFirstPerson);
+}
+
 extern "C" void bt_camera_recenter(void) {
     static uint32_t last = ~0u;
     g_allowed_frame = g_frame;
@@ -1379,6 +1387,7 @@ extern "C" void bt_camera_new_frame(void) {}
 extern "C" void bt_camera_allowed(void) {}
 extern "C" void bt_camera_recenter(void) {}
 extern "C" void bt_camera_gate(int) {}
+extern "C" void bt_camera_frame_begin(uint8_t*) {}
 extern "C" void bt_camera_place(uint8_t*, uint32_t) {}
 
 #endif

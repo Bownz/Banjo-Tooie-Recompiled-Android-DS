@@ -64,6 +64,7 @@ extern "C" void bt_set_always_detailed(int on);               // src/recomp_api.
 extern "C" void bt_set_draw_distance(int level);              // src/recomp_api.cpp, 0.9.109
 extern "C" void bt_set_model_detail(int level);               // src/recomp_api.cpp, 0.9.109
 extern "C" void bt_set_full_30(int on);                       // src/recomp_api.cpp, 0.9.115
+extern "C" void bt_set_shadow_hidden(int hidden);             // src/recomp_api.cpp, 0.9.119
 
 
 namespace {
@@ -946,19 +947,17 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         static EnumOptionVector full30_options = {
             {0u, "Original", "Original"},
             {1u, "30 Everywhere", "30 Everywhere"},
-            {2u, "60 Experimental", "60 (Experimental)"},
         };
         graphics_config.add_enum_option(
             "android_full_30",
             "Game Frame Rate",
             "How often the game itself runs (the 60 FPS smoothing works on top of this). "
             "Original: 30 frames a second, and 20 in the places the N64 couldn't keep up. "
-            "30 Everywhere: those places run at 30 too, as smooth as the rest. "
-            "60 (Experimental): the game runs at 60, with no smoothing needed; the game times "
-            "things by real time, but anything that counts frames would run fast. Try it and "
-            "switch back if something seems off.",
+            "30 Everywhere: those places run at 30 too. Some of the game counts frames, so "
+            "things there may run a little faster; switch back if they do. (A 60 option was "
+            "removed in 0.9.119: it sped the game up.)",
             full30_options,
-            1u
+            0u
         );
         graphics_config.add_option_change_callback("android_full_30",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
@@ -977,6 +976,17 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 glitch_capture.store(std::get<uint32_t>(cur) == 1u);
             });
+        graphics_config.add_enum_option(
+            "android_banjo_shadow",
+            "Banjo's Shadow",
+            "For testing: Off hides Banjo's shadow, to check whether a glitch is the shadow.",
+            live_options,
+            1u
+        );
+        graphics_config.add_option_change_callback("android_banjo_shadow",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                bt_set_shadow_hidden(std::get<uint32_t>(cur) == 1u ? 0 : 1);
+            });
         // Developer Options (0.9.118): the performance experiments and testing tools stay out of
         // the way unless they're asked for. Their values still apply while hidden.
         graphics_config.add_enum_option(
@@ -993,7 +1003,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
                 "android_frame_copy", "android_keep_gpu_awake", "android_perf_hints", "android_gpu_queues",
                 "android_shader_mode", "android_draw_batching", "android_overlap_frames", "android_early_depth",
                 "android_fast_clears", "android_frame_pacing_v2", "android_interp_test", "android_live_log",
-                "android_glitch_capture",
+                "android_glitch_capture", "android_banjo_shadow",
             };
             for (const char* id : kDevOptions) {
                 std::vector<recomp::config::ConfigValueVariant> hide_when{ uint32_t(0) };
@@ -1162,6 +1172,12 @@ void bt::android::after_config_loaded() {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_full_30");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
             bt_set_full_30(int(*value));
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_banjo_shadow");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            bt_set_shadow_hidden(*value == 1u ? 0 : 1);
         }
     }
     {

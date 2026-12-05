@@ -1678,7 +1678,15 @@ extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
 // stood on the rim. Whatever the cause, a shadow lies on the ground: a tilt over 40 degrees is
 // flattened. Anything unusual (tilt, scale, a floor far from Banjo) is logged, rate-limited, so
 // the next log shows exactly what the game asked for.
+// Developer Options > Banjo's Shadow (0.9.119): off draws it at size 0, to tell whether a glitch
+// (the silo-side streak) is the shadow at all.
+static std::atomic<bool> g_bt_shadow_hidden{ false };
+extern "C" void bt_set_shadow_hidden(int hidden) { g_bt_shadow_hidden.store(hidden != 0); }
 extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) {
+        ctx->r6 = 0;   // scale 0.0f
+        return;
+    }
     auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
     const gpr pos = ctx->r4, rot = ctx->r5;
     if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U || (static_cast<uint32_t>(rot) & 0xFF800003U) != 0x80000000U) return;
@@ -1775,16 +1783,17 @@ extern "C" void tooie_model_lod(uint8_t* rdram, recomp_context* ctx) {
 // (Experimental)": 20 and 30 both become 60 (divisor 1). The game's logic is timed by the real
 // frame time (Banjo-Kazooie's time.c: delta = VI frames elapsed / 60), so it shouldn't speed up,
 // but anything counted in frames would. Minigames asking for 15 (4) are left alone.
-static std::atomic<int> g_bt_frame_rate{ 1 };
+static std::atomic<int> g_bt_frame_rate{ 0 };
 static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last asked for
 extern "C" void bt_set_full_30(int mode) { g_bt_frame_rate.store(mode); }
 static uint32_t bt_divisor_for(uint32_t asked) {
     const int mode = g_bt_frame_rate.load(std::memory_order_relaxed);
     if (mode == 1 && asked == 3U) return 2U;
-    if (mode == 2 && (asked == 2U || asked == 3U)) return 1U;
+    // 60 (mode 2) was removed in 0.9.119: the game sped up (user, 5 Dec), so it counts frames.
     return asked;
 }
 // Once a frame (tooie_rt64_begin_frame): the setting applies at once, not only at the next area.
+extern "C" void bt_camera_frame_begin(uint8_t* rdram);   // src/bt_camera.cpp
 void bt_apply_frame_rate(uint8_t* rdram, uint32_t current) {
     const uint32_t asked = g_bt_divisor_asked.load(std::memory_order_relaxed);
     if (asked == 0U) return;
@@ -1823,6 +1832,7 @@ static void bt_apply_player_detail(uint8_t* rdram) {
 extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     (void)ctx;
     bt_camera_new_frame();
+    bt_camera_frame_begin(rdram);
     bt_apply_player_detail(rdram);
 #if defined(__ANDROID__)
     // The game's own thread (the one building each frame): part of the performance hints, and on
