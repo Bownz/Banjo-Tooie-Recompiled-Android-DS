@@ -1314,6 +1314,18 @@ extern "C" int bt_player_first_person(void) { return g_first_person.load() ? 1 :
 extern "C" void bt_camera_frame_begin(uint8_t* rdram) {
     const PlayerState p = read_player(rdram);
     g_first_person.store(p.valid && p.group == kGroupFirstPerson);
+    // 0.9.121: every change of Banjo's move state, to see what the C-Up egg view is (the right
+    // stick still didn't aim there in 0.9.119-120; user, 5 Dec).
+    static uint32_t last_state = ~0u;
+    static int logged = 0;
+    const uint32_t now = p.valid ? p.state : 0u;
+    if (now != last_state && logged < 400) {
+        logged++;
+        last_state = now;
+        const uint32_t idx = u32(rdram, 0x801354DCu);
+        __android_log_print(ANDROID_LOG_INFO, "BTState", "state %u group 0x%x flags 0x%x%s (slot %u)",
+                            p.state, p.group, p.flags, p.valid ? "" : " (not read)", idx);
+    }
 }
 
 extern "C" void bt_camera_recenter(void) {

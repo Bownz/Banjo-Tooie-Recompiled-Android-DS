@@ -45514,6 +45514,7 @@ L_808001A4:
     // 0x808001F8: jal         0x800DE448
     // 0x808001FC: sw          $v0, 0x10($sp)
     MEM_W(0X10, ctx->r29) = ctx->r2;
+    tooie_actor_shadow_draw(rdram, ctx);   // by hand (0.9.121)
     func_800DE448(rdram, ctx);
         goto after_8;
     // 0x808001FC: sw          $v0, 0x10($sp)
@@ -45580,6 +45581,7 @@ L_80800228:
     // 0x8080024C: jal         0x800DE448
     // 0x80800250: sw          $v0, 0x10($sp)
     MEM_W(0X10, ctx->r29) = ctx->r2;
+    tooie_actor_shadow_draw(rdram, ctx);   // by hand (0.9.121)
     func_800DE448(rdram, ctx);
         goto after_11;
     // 0x80800250: sw          $v0, 0x10($sp)

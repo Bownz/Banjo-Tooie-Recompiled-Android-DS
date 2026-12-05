@@ -52,6 +52,7 @@
 #include "librecomp/game.hpp"
 #include "librecomp/mods.hpp"
 #ifdef __ANDROID__
+#include <android/log.h>
 extern "C" void bt_android_note_n64_buttons(uint16_t buttons);   // android/jni/touch_controller.cpp
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
 #endif
@@ -827,6 +828,13 @@ static void bt_android_first_person_aim(float* x, float* y) {
     float rx = 0.0f, ry = 0.0f;
     recompinput::get_right_analog(0, &rx, &ry);
     if (std::hypot(rx, ry) < 0.12f) return;
+    static auto last_log = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_log > std::chrono::seconds(1)) {
+        last_log = now;
+        __android_log_print(ANDROID_LOG_INFO, "BTAim", "first person: right stick %.2f %.2f, left %.2f %.2f -> %.2f %.2f",
+                            rx, ry, *x, *y, std::clamp(*x + rx, -1.0f, 1.0f), std::clamp(*y - ry, -1.0f, 1.0f));
+    }
     *x = std::clamp(*x + rx, -1.0f, 1.0f);
     *y = std::clamp(*y - ry, -1.0f, 1.0f);
 }

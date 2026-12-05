@@ -1727,6 +1727,53 @@ extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+// The shadow actually drawn under Banjo (0.9.121): the chbadshad actor (model 0x637, in every
+// area), not func_800A5DB0, which never ran in the logs (no BTShadow lines, and Banjo's Shadow Off
+// didn't hide it; user, 5 Dec). Its draw, func_808000E0_chbadshad, calls func_800DE448(pos = this
+// + 4, rot = this + 0x44, scale, 0 or an alpha, model). func_8080086C_chbadshad places it: a ray from
+// 80 above its owner down to 100 below (then to 2000 below) finds the floor, and func_800F1988
+// turns the floor's normal into its tilt. Walking into a silo's side, that ray finds the rim above
+// Banjo's feet, so the shadow is put up there and tilted to the rim's slope.
+// The same rules as tooie_shadow_draw: no tilt over 40 degrees for any actor's shadow; for the one
+// under Banjo (within 120 units of him across the ground), never above his feet, and hidden with
+// Developer Options > Banjo's Shadow off.
+extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
+    auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
+    const gpr pos = ctx->r4, rot = ctx->r5;
+    if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U || (static_cast<uint32_t>(rot) & 0xFF800003U) != 0x80000000U) return;
+    const float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
+    const float r[3] = { rf(rot), rf(ADD32(rot, 4)), rf(ADD32(rot, 8)) };
+    const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
+    const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
+    const float dx = p[0] - b[0], dz = p[2] - b[2];
+    const bool banjos = std::isfinite(dx) && std::isfinite(dz) && dx * dx + dz * dz < 120.0f * 120.0f &&
+                        std::fabs(p[1] - b[1]) < 600.0f;
+    if (banjos && g_bt_shadow_hidden.load(std::memory_order_relaxed)) {
+        ctx->r6 = 0;   // scale 0.0f
+        return;
+    }
+    auto wrap = [](float a) { if (!std::isfinite(a)) return 999.0f; a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; };
+    const bool steep = std::fabs(wrap(r[0])) > 40.0f || std::fabs(wrap(r[2])) > 40.0f;
+    const bool above = banjos && p[1] > b[1] + 12.0f;
+    static int logged = 0;
+    if ((steep || above) && logged < 40) {
+        logged++;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "BTShadow", "actor shadow%s: rot %.1f %.1f %.1f pos %.0f %.0f %.0f banjo %.0f %.0f %.0f%s%s",
+                            banjos ? " (Banjo's)" : "", r[0], r[1], r[2], p[0], p[1], p[2], b[0], b[1], b[2],
+                            steep ? " -> flattened" : "", above ? " -> down to his feet" : "");
+#endif
+    }
+    if (steep) {
+        wf(rot, 0.0f);
+        wf(ADD32(rot, 8), 0.0f);
+    }
+    if (above) {
+        wf(ADD32(pos, 4), b[1] + 4.0f);
+    }
+}
+
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram; (void)ctx;
     bt_camera_recenter();
@@ -1786,7 +1833,17 @@ extern "C" void tooie_model_lod(uint8_t* rdram, recomp_context* ctx) {
 static std::atomic<int> g_bt_frame_rate{ 0 };
 static std::atomic<uint32_t> g_bt_frames_raw{ 0 };   // what func_80014F4C last returned
 static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last asked for
-extern "C" void bt_set_full_30(int mode) { g_bt_frame_rate.store(mode); }
+#if defined(__ANDROID__)
+extern "C" void rt64_android_set_game_native_rate(int enabled);   // android/patches/rt64-android.patch
+#endif
+// 0.9.121: at 60 the game draws every frame, so RT64 stops adding in-between frames (with them
+// as well it never held a steady 60; RT64's Frame Rate at 30 fixed it by hand; user, 5 Dec).
+extern "C" void bt_set_full_30(int mode) {
+    g_bt_frame_rate.store(mode);
+#if defined(__ANDROID__)
+    rt64_android_set_game_native_rate(mode == 2 ? 1 : 0);
+#endif
+}
 static uint32_t bt_divisor_for(uint32_t asked) {
     const int mode = g_bt_frame_rate.load(std::memory_order_relaxed);
     if (mode == 1 && asked == 3U) return 2U;
