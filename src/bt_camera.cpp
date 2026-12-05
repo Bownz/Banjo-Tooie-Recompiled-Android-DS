@@ -425,6 +425,7 @@ float g_auto_dist = 1.0f;        // times the player's distance
 float g_slope_ahead = 0.0f;      // rise per unit run of the ground ahead of Banjo
 float g_tight = 0.0f;            // 0..1: a tunnel, a low ceiling, walls close round the camera
 float g_swing = 0.0f;            // degrees a frame the camera slides round an obstruction
+float g_guide = 0.0f;            // 0..0.75: how far towards the game's own camera (tight spaces)
 
 float g_banjo_last[3] = {};
 bool g_banjo_last_valid = false;
@@ -434,7 +435,9 @@ bool g_heading_valid = false;
 
 bool g_eye_valid = false;
 float g_eye[3] = {};             // ours, smoothed
-float g_weight = 0.0f;           // 0 = the game's camera, 1 = ours
+float g_weight = 0.0f;           // 0 = the game's camera, 1 = ours (smooth(g_blend))
+float g_blend = 0.0f;            // 0..1, moved at a steady rate (0.9.100: an eased hand-over)
+bool g_launch_follow = false;    // a new area started with Banjo in the air (a silo): frame him, not the ground
 float g_out_eye[3] = {}, g_out_focus[3] = {};   // ours this frame (kept while blending out)
 bool g_out_valid = false;
 
@@ -505,11 +508,9 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_seen_generation = g_col.generation;
         g_area_fresh = true;
     }
-    // (0.9.95: only once the game's camera is a normal follow camera. Coming out of a warp pad
-    // or a silo the game's camera starts right at Banjo's head (60 units, looking up), and
-    // 0.9.94 took that, user's glitches 1-2, 4 Dec. Until then the game's camera is shown;
-    // after 3 s, or once Banjo moves or the stick is used, ours starts at the usual view, turned
-    // the way the game's camera faces.)
+    // (0.9.95: copied only when the game's camera is a normal follow camera. Coming out of a warp
+    // pad or a silo the game's camera starts right at Banjo's head (60 units, looking up), and
+    // 0.9.94 took that, user's glitches 1-2, 4 Dec.)
     g_waiting = false;
     if (active && (g_area_fresh || !g_set_up)) {
         const float dx = gameEye[0] - banjo[0], dz = gameEye[2] - banjo[2];
@@ -524,35 +525,30 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         const bool landed = !g_col.ready() ||
             (g_col.floorBelow(banjo[0], banjo[1] + 30.0f, banjo[2], groundY) && banjo[1] - groundY < 25.0f);
         const bool followView = landed && horiz >= 250.0f && horiz <= 3000.0f && up > -horiz;
-        if (!followView && g_fresh_wait < 90u) {
-            float sx = 0.0f, sy = 0.0f;
-            bt_analog_camera_stick(&sx, &sy, nullptr);
-            const bool playing = (landed && g_speed > 150.0f) || std::fabs(sx) > 0.3f || std::fabs(sy) > 0.3f;
-            if (!playing) {
-                g_fresh_wait++;
-                g_waiting = true;
-            } else {
-                g_fresh_wait = 90u;
-            }
+        // (0.9.100, user 4 Dec: "Can you move from the games own camera to your camera with the
+        // silo thing?": instead of showing the game's silo shot from inside the pipe until Banjo
+        // lands, ours starts straight away at the usual view, turned the way the game's camera
+        // faces, framing Banjo himself (not the ground) while he's thrown up out of the silo, and
+        // blends in from the game's camera over about two thirds of a second.)
+        g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
+        if (followView) {
+            g_base = clampf(std::sqrt(horiz * horiz + up * up), 300.0f, 2500.0f);
+            g_elev = clampf(std::atan2(up, std::max(horiz, 1.0f)) / kDeg, kFloatLowElev, kTopElev);
+            g_base_hold = true;
+            g_blend = 1.0f;          // exactly the game's view: nothing to blend
+            g_launch_follow = false;
+        } else {
+            g_base = kDistance;
+            g_elev = kUsualElev;
+            g_base_hold = false;
+            g_blend = 0.0f;          // eases in from the game's camera
+            g_launch_follow = !landed;
         }
-        if (!g_waiting) {
-            g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
-            if (followView) {
-                g_base = clampf(std::sqrt(horiz * horiz + up * up), 300.0f, 2500.0f);
-                g_elev = clampf(std::atan2(up, std::max(horiz, 1.0f)) / kDeg, kFloatLowElev, kTopElev);
-                g_base_hold = true;
-                g_weight = 1.0f;     // exactly the game's view: no blend
-            } else {
-                g_base = kDistance;
-                g_elev = kUsualElev;
-                g_base_hold = false;  // blends in from the game's camera
-            }
-            g_close = 1.0f;
-            g_area_fresh = false;
-            g_fresh_wait = 0;
-            g_set_up = true;
-            reset_view();
-        }
+        g_close = 1.0f;
+        g_area_fresh = false;
+        g_fresh_wait = 0;
+        g_set_up = true;
+        reset_view();
     } else if (active && !g_active && g_frame - g_active_frame > 60u) {
         // Back after a cutscene or first person in the same area: turned the way the game's
         // camera faces, at the player's own angle and distance.
@@ -686,7 +682,8 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         const float lowest = min_elev(g_base * g_close);
         if (g_elev < lowest) g_elev += (lowest - g_elev) * 0.15f;
     }
-    if (!g_focus_valid || g_floating) {
+    if (g_launch_follow && onGround && g_air_frames == 0 && g_speed < 2000.0f) g_launch_follow = false;
+    if (!g_focus_valid || g_floating || g_launch_follow) {
         g_ground_y = kongY;
     } else if (g_air_frames == 0) {
         if (std::fabs(floorY - g_ground_y) >= 3.0f * kS) g_ground_y = floorY;
@@ -707,7 +704,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     if (!g_focus_valid) {
         g_frame_y = g_ground_y;
         g_frame_speed = 0.0f;
-    } else if (g_floating) {
+    } else if (g_floating || g_launch_follow) {
         g_frame_y += (g_ground_y - g_frame_y) * 0.3f;
         g_frame_speed = 0.0f;
     } else {
@@ -801,8 +798,26 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     float radius = g_base * g_close * g_auto_dist;
     const float horizD = radius * std::cos(useElev * kDeg);
     const float sy0 = std::sin(g_yaw * kDeg), cy0 = std::cos(g_yaw * kDeg);
-    const float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(useElev * kDeg),
-                            g_focus[2] + cy0 * horizD };
+    float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(useElev * kDeg),
+                      g_focus[2] + cy0 * horizD };
+
+    // In tight spaces, lean on the game's own camera (0.9.100, user 4 Dec: "For the tunnel etc
+    // does the game give any info that the games camera system was using before for that
+    // tunnel?"). The game keeps running its own camera underneath ours every frame (its tunnel
+    // and corridor set-ups, its own collision), and we see where it would put the eye. In a
+    // tunnel ours moves most of the way to it (up to 75%, with Camera Assist), so it rides the
+    // tunnel the way the game's does instead of being pushed about by the walls. Not while the
+    // stick is in use, and only when the game's eye is a sensible follow position.
+    {
+        const float gdx = gameEye[0] - banjo[0], gdy = gameEye[1] - kongY, gdz = gameEye[2] - banjo[2];
+        const float gd = std::sqrt(gdx * gdx + gdy * gdy + gdz * gdz);
+        const bool sensible = gd > 200.0f && gd < 1600.0f && gdy > -150.0f;
+        const float wantGuide = (assist && sensible) ? 0.75f * g_tight : 0.0f;
+        g_guide += (wantGuide - g_guide) * clampf(0.04f * dt60, 0.0f, 1.0f);
+        if (g_guide > 0.001f) {
+            for (int i = 0; i < 3; i++) want[i] += (gameEye[i] - want[i]) * g_guide;
+        }
+    }
 
     // Blocked: look 25 degrees either way; if one side is clearly more open, slide round towards
     // it (up to 1.2 degrees a frame, eased; 0.9.98), like a modern camera easing out from behind a pillar or a
@@ -875,7 +890,8 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         std::memcpy(g_eye, cam, sizeof g_eye);
         g_eye_valid = true;
     } else {
-        const float k = clampf(0.5f * dt60, 0.0f, 1.0f);
+        // A little heavier in tight spaces, where the walls move it most.
+        const float k = clampf((0.5f - 0.2f * g_tight) * dt60, 0.0f, 1.0f);
         for (int i = 0; i < 3; i++) g_eye[i] += (cam[i] - g_eye[i]) * k;
     }
     // Then, on what's shown (not on the smoothed position, so it doesn't jerk the smoothing):
@@ -954,10 +970,16 @@ extern "C" void bt_camera_place(uint8_t* rdram, uint32_t vp) {
         g_done_frame = g_frame;
         compute(rdram, banjo, gameEye, gameYaw, gamePitch, active);
         // Hand-over blend with the game's camera (about half a second each way); a warp cuts.
-        g_weight += ((active && !g_waiting ? 1.0f : 0.0f) - g_weight) * 0.2f;
-        if (g_waiting) g_weight = 0.0f;
-        if (g_weight < 0.01f) g_weight = 0.0f;
-        if (active && g_weight > 0.99f) g_weight = 1.0f;
+        // (0.9.100: a steady, eased ramp, about two thirds of a second each way, instead of 0.2 of
+        // the gap a frame, which lurched at the start and crept at the end.)
+        {
+            static auto last = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const float dtb = clampf(std::chrono::duration<float>(now - last).count(), 0.0f, 0.1f);
+            last = now;
+            g_blend = clampf(g_blend + (active && !g_waiting ? dtb : -dtb) / 0.65f, 0.0f, 1.0f);
+        }
+        g_weight = smooth(g_blend);
     }
     if (!g_out_valid || g_weight <= 0.0f) return;
 
