@@ -97,15 +97,33 @@ inline void set_f32(uint8_t* rdram, uint32_t a, float f) {
 // Facing: f32 degrees at player + 0x3F4 (0 = +z, 90 = +x), reversed during Talon Trot.
 enum : uint32_t {
     kGroupOnFoot = 0x0, kGroupBee = 0x1, kGroupLedge = 0x2, kGroupFirstPerson = 0x5,
-    kGroupTalonTrot = 0x8, kGroupFly = 0x9, kGroupClimb = 0xA, kGroupSwim = 0xB, kGroupSwimToo = 0xC,
-    kGroupSub = 0xF,
+    kGroupMumbo = 0x6, kGroupTalonTrot = 0x8, kGroupFly = 0x9, kGroupClimb = 0xA, kGroupSwim = 0xB,
+    kGroupDetonator = 0xC, kGroupVan = 0xD, kGroupSub = 0xF, kGroupTRexSmall = 0x10, kGroupTRexBig = 0x11,
+    kGroupSnowball = 0x16,
 };
 struct PlayerState {
     bool valid = false;
-    uint32_t state = 0, group = 0;
+    uint32_t state = 0, group = 0, flags = 0;
     bool facing_valid = false;
     float facing = 0.0f;
-    bool swimming() const { return valid && (group == kGroupSwim || group == kGroupSwimToo || group == kGroupSub); }
+    // The state's flags (table +4): bit 0 paddling on the water's surface (bsswim, bskazpaddle:
+    // these are group 0), bit 1 under water (bsbswim) (0.9.113).
+    bool surface() const { return valid && (flags & 1u) != 0; }
+    bool swimming() const { return valid && (group == kGroupSwim || group == kGroupSub || (flags & 3u) != 0); }
+    // How big the character is, for where the camera looks (0.9.113). The groups are the forms:
+    // 0 Banjo & Kazooie, 1 bee, 3 Stony, 6 Mumbo, 0xC Detonator, 0xD Van, 0xF submarine,
+    // 0x10 / 0x11 T-Rex small / big, 0x12-0x14 Banjo alone, 0x15 washer, 0x16 snowball.
+    float size() const {
+        if (!valid) return 1.0f;
+        switch (group) {
+            case kGroupTRexBig: return 2.6f;
+            case kGroupVan: return 1.3f;
+            case 0x3: return 1.2f;   // Stony
+            case kGroupSnowball: return 1.3f;
+            case 0x1: return 0.8f;   // the bee
+            default: return 1.0f;
+        }
+    }
     // The bee's flying states are its bsbeefly ones (139-141, 192).
     bool flying() const { return valid && (group == kGroupFly || (group == kGroupBee && ((state >= 139 && state <= 141) || state == 192))); }
     bool climbing() const { return valid && group == kGroupClimb; }
@@ -126,6 +144,7 @@ PlayerState read_player(const uint8_t* rdram) {
     p.valid = true;
     p.state = state;
     p.group = entry & 0xFFFFu;
+    p.flags = u32(rdram, 0x80117F38u + (state - 1u) * 12u + 8u);
     const float f = f32(rdram, player + 0x3F4u);
     if (std::isfinite(f) && f >= -720.0f && f <= 720.0f) {
         p.facing = f;
@@ -629,7 +648,8 @@ bool g_heading_valid = false;
 float g_water_y = 0.0f, g_water_left = 0.0f;   // the water's surface, roughly (0.9.106)
 bool g_water_valid = false;
 float g_water_shift = 0.0f;
-float g_vspeed = 0.0f;           // vertical, units a second (smoothed)
+float g_vspeed = 0.0f;
+float g_focus_up = kFocusUp;     // the focus height above the ground, for the form Banjo is in (0.9.113)           // vertical, units a second (smoothed)
 PlayerState g_player;            // Banjo's movement state this frame (0.9.105)
 std::atomic<bool> g_first_person{ false };   // read by the input thread (src/main.cpp)
 uint32_t g_logged_state = 0;
@@ -1012,13 +1032,14 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     }
 
     // ---- focus: trails Banjo slightly, leans the way he runs ----
-    const float wantFocusY = g_frame_y + kFocusUp;
+    g_focus_up += (kFocusUp * g_player.size() - g_focus_up) * clampf(0.05f * dt60, 0.0f, 1.0f);
+    const float wantFocusY = g_frame_y + g_focus_up;
     if (!g_focus_valid || std::fabs(g_ground_y - g_frame_y) > 300.0f * kS ||
         std::fabs(banjo[0] - g_focus[0]) > 150.0f * kS || std::fabs(banjo[2] - g_focus[2]) > 150.0f * kS) {
         g_frame_y = g_ground_y;
         g_frame_speed = 0.0f;
         g_focus[0] = banjo[0];
-        g_focus[1] = g_frame_y + kFocusUp;
+        g_focus[1] = g_frame_y + g_focus_up;
         g_focus[2] = banjo[2];
         g_focus_valid = true;
         g_reach = 1.0f;
@@ -1212,7 +1233,11 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     // underwater tint and the open air as it bobs. The surface isn't in the game's player data,
     // so it's taken as the highest Banjo has been while swimming (paddling on top); the eye
     // keeps clear of it on Banjo's side.
-    if (g_player.swimming()) {
+    if (g_player.surface()) {
+        g_water_y = banjo[1];   // paddling on top: the surface is right here (0.9.113)
+        g_water_valid = true;
+        g_water_left = 0.0f;
+    } else if (g_player.swimming()) {
         if (!g_water_valid || banjo[1] > g_water_y) g_water_y = banjo[1];
         g_water_valid = true;
         g_water_left = 0.0f;
