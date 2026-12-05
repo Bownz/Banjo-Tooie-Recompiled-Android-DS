@@ -200,6 +200,7 @@ public class BTActivity extends SDLActivity
     @Override
     protected void onResume() {
         super.onResume();
+        Diagnostics.shareReturned();
         storage.onResume();
         displayManager.registerDisplayListener(this, null);
         inputManager.registerInputDeviceListener(this, null);

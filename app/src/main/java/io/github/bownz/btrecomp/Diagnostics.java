@@ -153,10 +153,14 @@ final class Diagnostics {
         dir.mkdirs();
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         File out = new File(dir, "bt-android-log-" + stamp + ".txt");
+        // Earlier reports go, but not ones from the last half hour: the app they were shared with
+        // may still be reading one (0.9.93: Save as in FX File Explorer failed when a second
+        // Share Log deleted the zip FX was still copying, user 4 Dec).
         File[] old = dir.listFiles();
         if (old != null) {
+            long cutoff = System.currentTimeMillis() - 30L * 60L * 1000L;
             for (File f : old) {
-                f.delete();
+                if (f.lastModified() < cutoff) f.delete();
             }
         }
         try (Writer w = new OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8)) {
@@ -284,22 +288,57 @@ final class Diagnostics {
         return all;
     }
 
+    // One share at a time (0.9.93, user 4 Dec: "when I share a log right now it just keeps popping
+    // up over and over"): coming back from the share sheet the press could arrive again and open
+    // it again, each time replacing the zip the last app was still saving. Now a share is
+    // ignored while one is being built or shown, and for 3 s after the game comes back.
+    private static volatile boolean sharing;
+    private static volatile long sharingEndedAt;
+
+    /** BTActivity.onResume: the share sheet (or the app it went to) has closed. */
+    static void shareReturned() {
+        if (sharing) {
+            sharing = false;
+            sharingEndedAt = android.os.SystemClock.uptimeMillis();
+        }
+    }
+
     /** Builds the report and opens the share sheet (Files, Drive, Discord, email...). */
     static void share(Activity activity, String crash) {
-        try {
-            File report = writeReport(activity, crash);
-            File zip = zipWithProbe(activity, report);
-            File shared = zip != null ? zip : report;
-            Uri uri = Uri.parse("content://" + activity.getPackageName() + AUTHORITY_SUFFIX + "/" + shared.getName());
-            Intent send = new Intent(Intent.ACTION_SEND)
-                .setType(zip != null ? "application/zip" : "text/plain")
-                .putExtra(Intent.EXTRA_STREAM, uri)
-                .putExtra(Intent.EXTRA_SUBJECT, "Banjo-Tooie Recompiled Android log (" + version(activity) + ")")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.startActivity(Intent.createChooser(send, "Share Banjo-Tooie log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (Exception e) {
-            Log.w(TAG, "Couldn't share the log", e);
-            android.widget.Toast.makeText(activity, "Couldn't create the log: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+        if (sharing || android.os.SystemClock.uptimeMillis() - sharingEndedAt < 3000) {
+            Log.i(TAG, "Share Log: already sharing, ignored");
+            return;
         }
+        sharing = true;
+        android.widget.Toast.makeText(activity, "Preparing the log...", android.widget.Toast.LENGTH_SHORT).show();
+        // The zip (memory snapshots, glitch frames) can take a few seconds: off the UI thread.
+        new Thread(() -> {
+            try {
+                File report = writeReport(activity, crash);
+                File zip = zipWithProbe(activity, report);
+                File shared = zip != null ? zip : report;
+                Uri uri = Uri.parse("content://" + activity.getPackageName() + AUTHORITY_SUFFIX + "/" + shared.getName());
+                Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType(zip != null ? "application/zip" : "text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_SUBJECT, "Banjo-Tooie Recompiled Android log (" + version(activity) + ")")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.runOnUiThread(() -> {
+                    try {
+                        activity.startActivity(Intent.createChooser(send, "Share Banjo-Tooie log")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                    } catch (Exception e) {
+                        sharing = false;
+                        Log.w(TAG, "Couldn't share the log", e);
+                        android.widget.Toast.makeText(activity, "Couldn't share the log: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                sharing = false;
+                Log.w(TAG, "Couldn't share the log", e);
+                activity.runOnUiThread(() -> android.widget.Toast.makeText(activity,
+                    "Couldn't create the log: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show());
+            }
+        }, "bt-share-log").start();
     }
 }
