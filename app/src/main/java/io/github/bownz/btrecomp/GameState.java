@@ -76,6 +76,17 @@ final class GameState {
         }
     }
 
+    private static native void nativeProbeSampling(boolean on);
+
+    /** Turns the probe's change counter on or off (the Mark button turns it on; reports don't need it). */
+    static void probeSampling(boolean on) {
+        try {
+            nativeProbeSampling(on);
+        } catch (UnsatisfiedLinkError e) {
+            // not available
+        }
+    }
+
     /** Bit 1 Bottom Screen Buttons, bit 2 Dim During Cutscenes, bit 4 Video > Show FPS. */
     static int bottomSettings() {
         try {

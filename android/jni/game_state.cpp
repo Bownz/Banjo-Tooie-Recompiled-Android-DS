@@ -608,6 +608,13 @@ Java_io_github_bownz_btrecomp_GameState_nativePaused(JNIEnv*, jclass) {
     return is_paused(rdram) ? JNI_TRUE : JNI_FALSE;
 }
 
+// The probe's change counter on or off (0.9.114: glitch reports turn it off again; it only matters
+// for the Mark button's "what changed since the last Mark").
+JNIEXPORT void JNICALL
+Java_io_github_bownz_btrecomp_GameState_nativeProbeSampling(JNIEnv*, jclass, jboolean on) {
+    g_probe_enabled.store(on == JNI_TRUE);
+}
+
 // Mark on the bottom screen: logs what changed since the previous Mark, then starts over.
 JNIEXPORT jint JNICALL
 Java_io_github_bownz_btrecomp_GameState_nativeProbeMark(JNIEnv* env, jclass, jstring dir) {

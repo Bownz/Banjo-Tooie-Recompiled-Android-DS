@@ -249,6 +249,15 @@ public final class BottomScreenView extends View {
         h = 31 * h + (areaLabel == null ? 0 : areaLabel.hashCode());
         h = 31 * h + GameState.bottomSettings();
         h = 31 * h + ((paused ? 1 : 0) | (cutscene ? 2 : 0) | (bookOpen ? 4 : 0) | (zHeld ? 8 : 0) | (mapOff ? 16 : 0) | (onMenu ? 32 : 0));
+        // Live enemies move on their own (0.9.114): their dots redraw as they go, not once a second.
+        if (enemiesShown && !mapOff) {
+            float[] o = currentObjects();
+            for (int i = 0; i + 3 < o.length; i += 4) {
+                if ((int) o[i + 3] != GameState.OBJ_ENEMY) continue;
+                h = 31 * h + Math.round(o[i] / 40f);
+                h = 31 * h + Math.round(o[i + 2] / 40f);
+            }
+        }
         return h;
     }
 
@@ -1391,7 +1400,7 @@ public final class BottomScreenView extends View {
     private float[] currentObjects() {
         int area = GameState.area();
         long now = SystemClock.uptimeMillis();
-        if (area != objectsArea || now - objectsAt > 500) {   // 0.9.73: collected things go within half a second
+        if (area != objectsArea || now - objectsAt > 250) {   // 0.9.73: collected things go within half a second; 0.9.114: 4 a second, for the enemies
             objectsArea = area;
             objectsAt = now;
             areaObjects = area >= 0 ? GameState.areaObjects() : new float[0];

@@ -1645,7 +1645,7 @@ extern "C" void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx) {
 
 // func_800F1988 (normal -> tilt, yaw) for every caller (0.9.108): a vector that isn't unit
 // length is copied, made unit, into scratch space well below the stack pointer (the function
-// and its callees use under 0x60 bytes of stack), and $a0 points at the copy. The caller's own
+// and its callees use 0x38 bytes of stack; the copy is at $sp - 0x80), and $a0 points at the copy. The caller's own
 // vector is left as it was.
 extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
     const auto base = ctx->r4;
@@ -1662,7 +1662,7 @@ extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
         logged++;
         std::printf("[normal] func_800F1988 given length %.3f (%.3f %.3f %.3f): made unit\n", len, n[0], n[1], n[2]);
     }
-    const gpr scratch = ADD32(ctx->r29, -0x200);
+    const gpr scratch = ADD32(ctx->r29, -0x80);   // below the 0x38 bytes the function and its callees use
     for (int i = 0; i < 3; i++) {
         const float v = n[i] / len;
         uint32_t w;
@@ -2055,6 +2055,7 @@ struct BtPropDrawC { float pos[3]; float rot[3]; float scale; uint32_t model; };
 std::mutex g_prop_mutex;
 std::vector<BtPropDrawC> g_props_building, g_props_done;
 uint32_t g_props_frame = 0;
+std::atomic<uint32_t> g_props_frame_seen{ 0xFFFFFFFFU };
 }
 extern "C" int bt_prop_draws(void* out, int max) {
     std::lock_guard<std::mutex> lock(g_prop_mutex);
@@ -2067,16 +2068,19 @@ static void record_prop_draw(uint8_t* rdram, recomp_context* ctx) {
     const uint32_t pos = static_cast<uint32_t>(ctx->r5);
     const uint32_t model = static_cast<uint32_t>(MEM_W(0x10CU, ctx->r29));
     const uint32_t frame = g_model_frame.load(std::memory_order_relaxed);
+    // Most draws aren't props: check that before taking the lock (0.9.114).
+    const bool candidate = pos != 0U && in_rdram(pos, 12U) && in_rdram(model, 0x20U) &&
+                           read_word(rdram, model) == 0xBU &&
+                           read_word(rdram, model + 0x1CU) != 0U && read_word(rdram, model + 0x1CU) <= 0x100000U;
+    if (!candidate && frame == g_props_frame_seen.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(g_prop_mutex);
     if (frame != g_props_frame) {
         g_props_done.swap(g_props_building);
         g_props_building.clear();
         g_props_frame = frame;
+        g_props_frame_seen.store(frame, std::memory_order_relaxed);
     }
-    if (pos == 0U || !in_rdram(pos, 12U) || !in_rdram(model, 0x20U) || g_props_building.size() >= 256U) return;
-    if (read_word(rdram, model) != 0xBU) return;
-    const uint32_t col = read_word(rdram, model + 0x1CU);
-    if (col == 0U || col > 0x100000U) return;
+    if (!candidate || g_props_building.size() >= 256U) return;
     BtPropDrawC d{};
     auto rf = [&](uint32_t a) { const uint32_t bits = read_word(rdram, a); float f; std::memcpy(&f, &bits, 4); return f; };
     for (int k = 0; k < 3; ++k) d.pos[k] = rf(pos + 4U * k);

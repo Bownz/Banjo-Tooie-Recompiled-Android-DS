@@ -1114,6 +1114,9 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
 
     // ---- where the camera wants to be: on its arc round the focus ----
     float radius = g_base * g_close * g_auto_dist;
+    // Steady distance with a big form (the T-Rex, the Van): further out with it (0.9.113; with
+    // Game's distance the game's own camera already does this).
+    if (!(gameMode && g_game_valid) && g_focus_up > kFocusUp) radius *= 0.6f + 0.4f * (g_focus_up / kFocusUp);
     const float horizD = radius * std::cos(useElev * kDeg);
     const float sy0 = std::sin(g_yaw * kDeg), cy0 = std::cos(g_yaw * kDeg);
     float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(useElev * kDeg),
