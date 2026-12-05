@@ -464,6 +464,14 @@ func = "func_800A5DB0"
 before_vram = 0x800A5E48
 text = "tooie_shadow_normal(rdram, ctx);"
 
+# func_800F1988(f32 n[3], f32* tilt, f32* yaw) takes the tilt as asin of the normal's horizontal
+# length, so it needs a unit vector; object collision gives longer ones (the silo's shadow spike,
+# 0.9.107). Every caller (Banjo's shadow, enemies' shadows, ...) gets a unit copy.
+[[patches.hook]]
+func = "func_800F1988"
+before_vram = 0x800F1988
+text = "tooie_unit_normal(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_80111154"
 before_vram = 0x8011117C

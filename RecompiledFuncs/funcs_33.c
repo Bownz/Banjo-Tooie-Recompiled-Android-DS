@@ -10721,6 +10721,7 @@ RECOMP_FUNC void func_800F18FC(uint8_t* rdram, recomp_context* ctx) {
 RECOMP_FUNC void func_800F1988(uint8_t* rdram, recomp_context* ctx) {
     uint64_t hi = 0, lo = 0, result = 0;
     int c1cs = 0;
+    tooie_unit_normal(rdram, ctx);
     // 0x800F1988: mtc1        $zero, $f14
     ctx->f14.u32l = 0;
     // 0x800F198C: addiu       $sp, $sp, -0x20

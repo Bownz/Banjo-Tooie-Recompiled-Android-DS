@@ -1640,6 +1640,35 @@ extern "C" void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+// func_800F1988 (normal -> tilt, yaw) for every caller (0.9.108): a vector that isn't unit
+// length is copied, made unit, into scratch space well below the stack pointer (the function
+// and its callees use under 0x60 bytes of stack), and $a0 points at the copy. The caller's own
+// vector is left as it was.
+extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
+    const auto base = ctx->r4;
+    if ((static_cast<uint32_t>(base) & 0xFF800003U) != 0x80000000U) return;
+    float n[3];
+    for (int i = 0; i < 3; i++) {
+        const uint32_t w = (uint32_t)MEM_W(i * 4, base);
+        std::memcpy(&n[i], &w, 4);
+    }
+    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!std::isfinite(len) || len < 1e-4f || std::fabs(len - 1.0f) < 0.001f) return;
+    static int logged = 0;
+    if (logged < 12) {
+        logged++;
+        std::printf("[normal] func_800F1988 given length %.3f (%.3f %.3f %.3f): made unit\n", len, n[0], n[1], n[2]);
+    }
+    const gpr scratch = ADD32(ctx->r29, -0x200);
+    for (int i = 0; i < 3; i++) {
+        const float v = n[i] / len;
+        uint32_t w;
+        std::memcpy(&w, &v, 4);
+        MEM_W(i * 4, scratch) = (int32_t)w;
+    }
+    ctx->r4 = scratch;
+}
+
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram; (void)ctx;
     bt_camera_recenter();
