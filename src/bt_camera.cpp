@@ -399,6 +399,8 @@ float g_base = kDistance;        // eye to focus; starts at the game's in a new 
 bool g_base_hold = false;        // a new area's starting view: kept until Banjo moves or the stick is used
 uint32_t g_seen_generation = 0;
 bool g_area_fresh = true;        // a new area: start from the game's camera
+uint32_t g_fresh_wait = 0;       // frames waited for the game's camera to settle in a new area
+bool g_waiting = false;          // ...and this frame too: the game's camera is shown
 float g_reach = 1.0f;            // how far out along the line the camera is
 int g_blocked_frames = 0;
 float g_idle = 0.0f;
@@ -493,20 +495,47 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_seen_generation = g_col.generation;
         g_area_fresh = true;
     }
+    // (0.9.95: only once the game's camera is a normal follow camera. Coming out of a warp pad
+    // or a silo the game's camera starts right at Banjo's head (60 units, looking up), and
+    // 0.9.94 took that, user's glitches 1-2, 4 Dec. Until then the game's camera is shown;
+    // after 3 s, or once Banjo moves or the stick is used, ours starts at the usual view, turned
+    // the way the game's camera faces.)
+    g_waiting = false;
     if (active && (g_area_fresh || !g_set_up)) {
         const float dx = gameEye[0] - banjo[0], dz = gameEye[2] - banjo[2];
         const float horiz = std::sqrt(dx * dx + dz * dz);
-        g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
         // The game's eye as seen from our focus point (Banjo's feet + kFocusUp).
         const float up = gameEye[1] - (banjo[1] + kFocusUp);
-        g_base = clampf(std::sqrt(horiz * horiz + up * up), 300.0f, 2500.0f);
-        g_elev = clampf(std::atan2(up, std::max(horiz, 1.0f)) / kDeg, kFloatLowElev, kTopElev);
-        g_close = 1.0f;
-        g_base_hold = true;
-        g_area_fresh = false;
-        g_set_up = true;
-        reset_view();
-        g_weight = 1.0f;
+        const bool followView = horiz >= 250.0f && horiz <= 3000.0f && up > -horiz;
+        if (!followView && g_fresh_wait < 90u) {
+            float sx = 0.0f, sy = 0.0f;
+            bt_analog_camera_stick(&sx, &sy, nullptr);
+            const bool playing = g_speed > 150.0f || std::fabs(sx) > 0.3f || std::fabs(sy) > 0.3f;
+            if (!playing) {
+                g_fresh_wait++;
+                g_waiting = true;
+            } else {
+                g_fresh_wait = 90u;
+            }
+        }
+        if (!g_waiting) {
+            g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
+            if (followView) {
+                g_base = clampf(std::sqrt(horiz * horiz + up * up), 300.0f, 2500.0f);
+                g_elev = clampf(std::atan2(up, std::max(horiz, 1.0f)) / kDeg, kFloatLowElev, kTopElev);
+                g_base_hold = true;
+                g_weight = 1.0f;     // exactly the game's view: no blend
+            } else {
+                g_base = kDistance;
+                g_elev = kUsualElev;
+                g_base_hold = false;  // blends in from the game's camera
+            }
+            g_close = 1.0f;
+            g_area_fresh = false;
+            g_fresh_wait = 0;
+            g_set_up = true;
+            reset_view();
+        }
     } else if (active && !g_active && g_frame - g_active_frame > 60u) {
         // Back after a cutscene or first person in the same area: turned the way the game's
         // camera faces, at the player's own angle and distance.
@@ -515,6 +544,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_yaw = horiz > 50.0f ? wrap360(std::atan2(dx, dz) / kDeg) : gameYaw;
         reset_view();
     }
+    if (g_waiting) return;
     g_active = active;
     if (active) g_active_frame = g_frame;
     if (!g_set_up) return;
@@ -807,7 +837,8 @@ extern "C" void bt_camera_place(uint8_t* rdram, uint32_t vp) {
         g_done_frame = g_frame;
         compute(rdram, banjo, gameEye, gameYaw, gamePitch, active);
         // Hand-over blend with the game's camera (about half a second each way); a warp cuts.
-        g_weight += ((active ? 1.0f : 0.0f) - g_weight) * 0.2f;
+        g_weight += ((active && !g_waiting ? 1.0f : 0.0f) - g_weight) * 0.2f;
+        if (g_waiting) g_weight = 0.0f;
         if (g_weight < 0.01f) g_weight = 0.0f;
         if (active && g_weight > 0.99f) g_weight = 1.0f;
     }
