@@ -619,14 +619,14 @@ float g_reach = 1.0f;            // how far out along the line the camera is
 int g_blocked_frames = 0;
 float g_idle = 0.0f;
 bool g_recentering = false, g_follow_strong = false;
-int g_recenter_step = 0;
+float g_recenter_step = 0.0f;   // in 30 fps frames
 float g_recenter_from = 0.0f, g_recenter_turn = 0.0f, g_recenter_elev = 0.0f, g_recenter_close = 1.0f;
 bool g_stick_locked = false;     // Z + right stick made C buttons: ignore it until it's centred
 
 bool g_focus_valid = false;
 float g_focus[3] = {};
 float g_ground_y = 0.0f, g_frame_y = 0.0f, g_frame_speed = 0.0f;
-int g_air_frames = 0;
+float g_air_frames = 0.0f;      // in 30 fps frames
 bool g_floating = false;
 float g_lead = 0.0f;
 // Camera assists (0.9.97, user 4 Dec: "in modern games they still have some automatic movement to
@@ -648,8 +648,13 @@ bool g_heading_valid = false;
 float g_water_y = 0.0f, g_water_left = 0.0f;   // the water's surface, roughly (0.9.106)
 bool g_water_valid = false;
 float g_water_shift = 0.0f;
-float g_vspeed = 0.0f;
-float g_focus_up = kFocusUp;     // the focus height above the ground, for the form Banjo is in (0.9.113)           // vertical, units a second (smoothed)
+float g_vspeed = 0.0f;           // vertical, units a second (smoothed)
+float g_focus_up = kFocusUp;     // the focus height above the ground, for the form Banjo is in (0.9.113)
+// How much of a 30 fps game frame this frame is (0.9.116): the game's own frame divisor / 2, so
+// 1 at 30 fps (unchanged), 1.5 at 20, 0.5 at 60 (Video > Game Frame Rate). The DK64-derived
+// per-frame steps below are scaled by it, so the camera behaves the same at any game rate.
+float g_fs = 1.0f;
+float pf(float k) { return 1.0f - std::pow(1.0f - k, g_fs); }   // a per-30fps-frame blend, for this frame
 PlayerState g_player;            // Banjo's movement state this frame (0.9.105)
 std::atomic<bool> g_first_person{ false };   // read by the input thread (src/main.cpp)
 uint32_t g_logged_state = 0;
@@ -703,6 +708,10 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     g_time_valid = true;
     dt = clampf(dt, 1.0f / 120.0f, 1.0f / 10.0f);
     const float dt60 = dt * 60.0f;   // DK64's frame delta units
+    {
+        const uint32_t div = u32(rdram, 0x8007913Cu);
+        g_fs = (div >= 1u && div <= 4u) ? float(div) * 0.5f : 1.0f;
+    }
 
     g_col.update(rdram);
     g_col.updateProps(rdram, banjo);
@@ -864,7 +873,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_recenter_request = false;
         g_recentering = true;
         g_follow_strong = true;
-        g_recenter_step = 0;
+        g_recenter_step = 0.0f;
         g_recenter_from = g_yaw;
         g_recenter_turn = wrap180(behind_yaw(gameYaw) - g_yaw);
         g_recenter_elev = g_elev;
@@ -883,14 +892,14 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     const float diff = wrap180(behind_yaw(gameYaw) - g_yaw);
     if (g_recentering) {
         // Like Odyssey's recenter: a short ease-in-out (~0.4 s) behind Banjo, at the usual angle.
-        g_recenter_step++;
-        const float e = smooth(float(g_recenter_step) / 12.0f);
+        g_recenter_step += g_fs;
+        const float e = smooth(g_recenter_step / 12.0f);
         g_yaw = g_recenter_from + g_recenter_turn * e;
         g_elev = g_recenter_elev + (usual_elev() - g_recenter_elev) * e;
         g_close = g_recenter_close + (1.0f - g_recenter_close) * e;
         g_yaw_vel = g_tilt_vel = 0.0f;
         yawStep = 0.0f;
-        if (g_recenter_step >= 12) g_recentering = false;
+        if (g_recenter_step >= 12.0f) g_recentering = false;
     } else if (g_follow_strong) {
         // After recentering: keeps behind Banjo as he runs, until the stick turns the camera.
         const float follow = clampf(g_speed / 600.0f, 0.0f, 1.0f);
@@ -973,12 +982,12 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         onGround = true;
         floorY = kongY;
     }
-    g_air_frames = onGround ? 0 : g_air_frames + 1;
-    if (followFree) g_air_frames = std::max(g_air_frames, 46);
+    g_air_frames = onGround ? 0.0f : g_air_frames + g_fs;
+    if (followFree) g_air_frames = std::max(g_air_frames, 46.0f);
     g_floating = g_air_frames > 45;
     if (!g_floating) {   // landed: back above the ground
         const float lowest = min_elev(g_base * g_close);
-        if (g_elev < lowest) g_elev += (lowest - g_elev) * 0.15f;
+        if (g_elev < lowest) g_elev += (lowest - g_elev) * pf(0.15f);
     }
     // Coming out of a silo: while Banjo is down inside the pipe (a surface above him at his x/z),
     // frame the top of it, so the camera waits outside in the open and he pops up into view;
@@ -988,11 +997,11 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         float top;
         insideSomething = g_col.floorBelow(banjo[0], kongY + 1500.0f, banjo[2], top) && top > kongY + 60.0f;
         g_launch_top = insideSomething ? top : kongY;
-        if (onGround && !insideSomething && g_air_frames == 0) g_launch_follow = false;
+        if (onGround && !insideSomething && g_air_frames == 0.0f) g_launch_follow = false;
     }
     if (!g_focus_valid || g_floating || g_launch_follow) {
         g_ground_y = g_launch_follow ? std::max(kongY, g_launch_top) : kongY;
-    } else if (g_air_frames == 0) {
+    } else if (g_air_frames == 0.0f) {
         if (std::fabs(floorY - g_ground_y) >= 3.0f * kS) g_ground_y = floorY;
     } else if (kongY < g_ground_y) {
         g_ground_y = kongY;
@@ -1012,22 +1021,22 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_frame_y = g_ground_y;
         g_frame_speed = 0.0f;
     } else if (g_floating || g_launch_follow) {
-        g_frame_y += (g_ground_y - g_frame_y) * 0.3f;
+        g_frame_y += (g_ground_y - g_frame_y) * pf(0.3f);
         g_frame_speed = 0.0f;
     } else {
         // Landing on a higher or lower ledge, the whole view eases to the new height.
         const float gap = frameTarget - g_frame_y;
         float top = 8.0f * kS;
         if (g_air_frames > 0 && gap > 30.0f * kS) top = 8.0f * kS + (gap - 30.0f * kS) * 0.3f;
-        g_frame_speed += (gap * 0.16f - g_frame_speed) * ((gap > 30.0f * kS && g_air_frames > 0) ? 0.5f : 0.25f);
+        g_frame_speed += (gap * 0.16f - g_frame_speed) * pf((gap > 30.0f * kS && g_air_frames > 0) ? 0.5f : 0.25f);
         g_frame_speed = clampf(g_frame_speed, -8.0f * kS, top);
-        g_frame_y += g_frame_speed;
+        g_frame_y += g_frame_speed * g_fs;
         if (std::fabs(gap) < 3.0f && std::fabs(g_frame_speed) < 3.0f) {
             g_frame_y = frameTarget;
             g_frame_speed = 0.0f;
         }
-        if (g_air_frames == 0 && g_frame_y < g_ground_y - 40.0f * kS) {
-            g_frame_y += ((g_ground_y - 40.0f * kS) - g_frame_y) * 0.35f;
+        if (g_air_frames == 0.0f && g_frame_y < g_ground_y - 40.0f * kS) {
+            g_frame_y += ((g_ground_y - 40.0f * kS) - g_frame_y) * pf(0.35f);
         }
     }
 
@@ -1045,14 +1054,14 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_reach = 1.0f;
         g_eye_valid = false;
     } else {
-        const bool running = g_air_frames == 0 && g_speed > 300.0f;
+        const bool running = g_air_frames == 0.0f && g_speed > 300.0f;
         const float want = running ? 14.0f * kS * clampf(g_speed / 900.0f, 0.0f, 1.0f) : 0.0f;
-        g_lead += (want - g_lead) * 0.035f;
+        g_lead += (want - g_lead) * pf(0.035f);
         const float hx = g_heading_valid ? std::sin(g_heading * kDeg) : 0.0f;
         const float hz = g_heading_valid ? std::cos(g_heading * kDeg) : 0.0f;
-        g_focus[0] += ((banjo[0] + hx * g_lead) - g_focus[0]) * 0.35f;
+        g_focus[0] += ((banjo[0] + hx * g_lead) - g_focus[0]) * pf(0.35f);
         g_focus[1] = wantFocusY;
-        g_focus[2] += ((banjo[2] + hz * g_lead) - g_focus[2]) * 0.35f;
+        g_focus[2] += ((banjo[2] + hz * g_lead) - g_focus[2]) * pf(0.35f);
     }
 
     // ---- assists (0.9.97): what a modern camera does on its own, on top of the player's
@@ -1063,7 +1072,7 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         // Hills: the ground 300 ahead of Banjo the way he's running. Uphill the camera drops a
         // little to look up the slope; downhill it rises to see down it.
         float wantSlope = 0.0f;
-        if (g_air_frames == 0 && g_speed > 200.0f && g_heading_valid && haveFloor) {
+        if (g_air_frames == 0.0f && g_speed > 200.0f && g_heading_valid && haveFloor) {
             const float ax = banjo[0] + std::sin(g_heading * kDeg) * 300.0f;
             const float az = banjo[2] + std::cos(g_heading * kDeg) * 300.0f;
             float ay;
