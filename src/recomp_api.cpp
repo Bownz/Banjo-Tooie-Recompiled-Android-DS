@@ -1608,6 +1608,11 @@ extern "C" int tooie_analog_camera(uint8_t* rdram, recomp_context* ctx) {
 // stood on end: a tall dark spike above Banjo for a frame (user, 4 Dec; "it's been happening
 // the whole time"). A normal steeper than 60 degrees from straight up, or not a sensible one at
 // all, is taken as straight up, so the shadow stays flat; real slopes keep their tilt.
+// 0.9.107 (user, 4 Dec: "the shadow on the silo still isn't fixed"): func_800F1988 takes the tilt
+// as asin of the normal's horizontal length, so it expects a unit normal. Object collision
+// (the silo is an object) gives normals that aren't unit length: a gentle slope with a long
+// normal had a horizontal part over 1, and the tilt came out at 90 degrees, so the disc still
+// stood on end. The normal is now always made unit length first.
 extern "C" void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx) {
     const auto base = ctx->r4;
     float n[3];
@@ -1616,18 +1621,21 @@ extern "C" void tooie_shadow_normal(uint8_t* rdram, recomp_context* ctx) {
         std::memcpy(&n[i], &w, 4);
     }
     const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (std::isfinite(len) && len > 0.01f && n[1] / len >= 0.5f) {
-        return;
+    float out[3] = { 0.0f, 1.0f, 0.0f };
+    const bool sensible = std::isfinite(len) && len > 1e-4f;
+    if (sensible && n[1] / len >= 0.5f) {
+        if (std::fabs(len - 1.0f) < 0.001f) return;   // already unit: the game's own result
+        for (int i = 0; i < 3; i++) out[i] = n[i] / len;
     }
     static int logged = 0;
-    if (logged < 8) {
+    if (logged < 12) {
         logged++;
-        std::printf("[shadow] steep floor normal %.3f %.3f %.3f taken as straight up\n", n[0], n[1], n[2]);
+        std::printf("[shadow] floor normal %.3f %.3f %.3f (length %.3f) -> %.3f %.3f %.3f\n",
+                    n[0], n[1], n[2], len, out[0], out[1], out[2]);
     }
-    const float up[3] = { 0.0f, (std::isfinite(len) && len > 0.01f) ? len : 1.0f, 0.0f };
     for (int i = 0; i < 3; i++) {
         uint32_t w;
-        std::memcpy(&w, &up[i], 4);
+        std::memcpy(&w, &out[i], 4);
         MEM_W(i * 4, base) = (int32_t)w;
     }
 }
