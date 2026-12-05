@@ -448,6 +448,7 @@ float g_eye[3] = {};             // ours, smoothed
 float g_weight = 0.0f;           // 0 = the game's camera, 1 = ours (smooth(g_blend))
 float g_blend = 0.0f;            // 0..1, moved at a steady rate (0.9.100: an eased hand-over)
 bool g_launch_follow = false;    // a new area started with Banjo in the air (a silo): frame him, not the ground
+float g_launch_top = 0.0f;       // ...and while he's down inside something (the silo pipe), its top
 float g_out_eye[3] = {}, g_out_focus[3] = {};   // ours this frame (kept while blending out)
 bool g_out_valid = false;
 
@@ -551,8 +552,11 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
             g_base = kDistance;
             g_elev = kUsualElev;
             g_base_hold = false;
-            g_blend = 0.0f;          // eases in from the game's camera
-            g_launch_follow = !landed;
+            // (0.9.102: a cut, not a blend. Blending from the game's shot inside the silo pipe
+            // went through the pipe, and when the area start was seen twice (the load, then the
+            // warp into the pipe) the game's shot came back for a moment: user, 4 Dec video.)
+            g_blend = 1.0f;
+            g_launch_follow = true;  // until he's out on open ground (see the framing)
         }
         g_close = 1.0f;
         g_game_valid = false;
@@ -722,9 +726,18 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         const float lowest = min_elev(g_base * g_close);
         if (g_elev < lowest) g_elev += (lowest - g_elev) * 0.15f;
     }
-    if (g_launch_follow && onGround && g_air_frames == 0 && g_speed < 2000.0f) g_launch_follow = false;
+    // Coming out of a silo: while Banjo is down inside the pipe (a surface above him at his x/z),
+    // frame the top of it, so the camera waits outside in the open and he pops up into view;
+    // done once he's on open ground (0.9.102).
+    bool insideSomething = false;
+    if (g_launch_follow) {
+        float top;
+        insideSomething = g_col.floorBelow(banjo[0], kongY + 1500.0f, banjo[2], top) && top > kongY + 60.0f;
+        g_launch_top = insideSomething ? top : kongY;
+        if (onGround && !insideSomething && g_air_frames == 0) g_launch_follow = false;
+    }
     if (!g_focus_valid || g_floating || g_launch_follow) {
-        g_ground_y = kongY;
+        g_ground_y = g_launch_follow ? std::max(kongY, g_launch_top) : kongY;
     } else if (g_air_frames == 0) {
         if (std::fabs(floorY - g_ground_y) >= 3.0f * kS) g_ground_y = floorY;
     } else if (kongY < g_ground_y) {
@@ -886,7 +899,8 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     // four lines 40 out round it at the camera end), so a wall comes into it gradually instead of
     // flicking in and out as a thin line grazes it; blocked, it comes in quickly but smoothly
     // (never past the surface itself), and eases back out once it's been clear for a moment ----
-    const float start[3] = { banjo[0], kongY + kHeadUp, banjo[2] };
+    // (Out of a silo, from the top of the pipe while he's inside it, not from inside.)
+    const float start[3] = { banjo[0], (g_launch_follow ? std::max(kongY, g_launch_top) : kongY) + kHeadUp, banjo[2] };
     const float line[3] = { want[0] - start[0], want[1] - start[1], want[2] - start[2] };
     const float length = std::max(1.0f, std::sqrt(line[0] * line[0] + line[1] * line[1] + line[2] * line[2]));
     const float hitCentre = g_col.trace(start, want);
