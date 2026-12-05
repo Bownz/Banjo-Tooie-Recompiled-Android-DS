@@ -61,6 +61,8 @@ extern "C" void rt64_android_set_single_shader(int enabled);        // rt64-andr
 extern "C" void rt64_android_set_batch_any_texture(int enabled);    // rt64-android.patch
 extern "C" void bt_android_set_live_log(int on);              // android/jni/perf_monitor.cpp
 extern "C" void bt_set_always_detailed(int on);               // src/recomp_api.cpp, 0.9.75
+extern "C" void bt_set_draw_distance(int level);              // src/recomp_api.cpp, 0.9.109
+extern "C" void bt_set_model_detail(int level);               // src/recomp_api.cpp, 0.9.109
 
 
 namespace {
@@ -889,6 +891,42 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
                 bt_set_always_detailed(std::get<uint32_t>(cur) == 1u ? 1 : 0);
             });
+        static EnumOptionVector draw_distance_options = {
+            {0u, "Original", "Original"},
+            {1u, "Far", "Far"},
+            {2u, "Very Far", "Very Far"},
+        };
+        graphics_config.add_enum_option(
+            "android_draw_distance",
+            "Draw Distance",
+            "How far away smaller things are still drawn: notes, honeycombs, enemies, props. "
+            "Original: as on the N64, they vanish beyond about 50 times their size. "
+            "Far: twice as far. Very Far: four times as far. Big things and the level itself are "
+            "always drawn. More things on screen costs a little performance.",
+            draw_distance_options,
+            1u
+        );
+        graphics_config.add_option_change_callback("android_draw_distance",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                bt_set_draw_distance(int(std::get<uint32_t>(cur)));
+            });
+        static EnumOptionVector model_detail_options = {
+            {0u, "Original", "Original"},
+            {1u, "High", "High"},
+        };
+        graphics_config.add_enum_option(
+            "android_model_detail",
+            "Model Detail",
+            "Original: as on the N64, characters, trees and other models switch to simpler "
+            "versions a short way from the camera. High: they keep their detailed versions four "
+            "times as far out.",
+            model_detail_options,
+            1u
+        );
+        graphics_config.add_option_change_callback("android_model_detail",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+                bt_set_model_detail(int(std::get<uint32_t>(cur)));
+            });
         graphics_config.add_enum_option(
             "android_glitch_capture",
             "Glitch Capture",
@@ -1045,6 +1083,18 @@ void bt::android::after_config_loaded() {
         const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_player_detail");
         if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
             bt_set_always_detailed(*value == 1u ? 1 : 0);
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_draw_distance");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            bt_set_draw_distance(int(*value));
+        }
+    }
+    {
+        const recomp::config::ConfigValueVariant mode = recompui::config::get_graphics_config().get_option_value("android_model_detail");
+        if (const uint32_t* value = std::get_if<uint32_t>(&mode)) {
+            bt_set_model_detail(int(*value));
         }
     }
     {

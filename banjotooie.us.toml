@@ -472,6 +472,20 @@ func = "func_800F1988"
 before_vram = 0x800F1988
 text = "tooie_unit_normal(rdram, ctx);"
 
+# Video > Draw Distance: the small-model cull distance (50 x size) times 2 or 4 (0.9.109).
+[[patches.hook]]
+func = "func_800DE498"
+before_vram = 0x800DE678
+text = "tooie_draw_distance(rdram, ctx);"
+
+# Video > Model Detail: the geo layout's LOD command (func_800DD214, Banjo-Kazooie's
+# modelRender_geoCmd_LOD: draw the branch when min < distance <= max) sees the distance
+# divided by 4 on High, so detailed models are kept 4x further out (0.9.109).
+[[patches.hook]]
+func = "func_800DD214"
+before_vram = 0x800DD298
+text = "tooie_model_lod(rdram, ctx);"
+
 [[patches.hook]]
 func = "func_80111154"
 before_vram = 0x8011117C

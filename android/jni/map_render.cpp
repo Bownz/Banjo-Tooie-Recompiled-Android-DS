@@ -2215,6 +2215,52 @@ int bt_area_objects(const uint8_t* rdram, float* out, int max) {
             }
         }
     }
+    // Enemies, live (0.9.109; kind 20). The live actor table (0x80136EE0) names each actor by its
+    // descriptor at +0x10: an overlay's entry stub, so the stub tells what it is (see
+    // bt-android-actors.md). These are the stubs of the overlays that are plainly enemies.
+    {
+        static const uint32_t kEnemyStubs[] = {
+            0x800865D8u,                // ch2dbaddy
+            0x80085F48u, 0x80085F50u,   // chanemone
+            0x80086648u,                // chcrystalbaddie
+            0x80085CA8u, 0x80085CB0u,   // chdiggerfly
+            0x80085C98u,                // chdiggerground
+            0x80085D60u,                // chevilspirit
+            0x800865C8u,                // chfireimp
+            0x800860C8u, 0x800860D0u, 0x800860D8u,   // chflamer
+            0x80086650u,                // chflowerbaddie
+            0x80085F38u, 0x80085F40u,   // choctopus
+            0x80086DD0u, 0x80086DD8u, 0x80086DE0u,   // chpiranha
+            0x80087410u,                // chpufferfish
+            0x80086F60u, 0x80086F68u,   // chquicksandbaddy
+            0x80085F28u, 0x80085F30u,   // chseaweedbaddy
+            0x80086F20u, 0x80086F28u,   // chstonedartgunhead
+            0x80086D90u, 0x80086D98u,   // chtoothyfish
+            0x80086F00u,                // chwallsnakebaddy
+            0x80085CC8u,                // chwarriorbaddy
+            0x80086968u,                // chbadjinjo (Minjo)
+            0x80086DB8u,                // cheel
+            0x800872C0u, 0x800872C8u,   // chstinger
+        };
+        const uint32_t h = ram.u32(0x80136EE0u);
+        if (ram.ok(h, 12) && ram.u32(h) == 0x9Cu) {
+            const uint32_t first = ram.u32(h + 4), end = ram.u32(h + 8);
+            if (end > first && ram.ok(first, end - first) && (end - first) % 0x9Cu == 0 && (end - first) / 0x9Cu <= 4000u) {
+                for (uint32_t a = first; a < end && n < max; a += 0x9Cu) {
+                    if ((ram.u16(a + 0x66) & 0x40) == 0) continue;
+                    const uint32_t stub = ram.u32(a + 0x10);
+                    bool enemy = false;
+                    for (uint32_t e : kEnemyStubs) if (e == stub) { enemy = true; break; }
+                    if (!enemy) continue;
+                    const float x = ram.f32(a + 4), y = ram.f32(a + 8), z = ram.f32(a + 12);
+                    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+                        std::fabs(x) > 30000.0f || std::fabs(y) > 30000.0f || std::fabs(z) > 30000.0f) continue;
+                    out[4 * n] = x; out[4 * n + 1] = y; out[4 * n + 2] = z; out[4 * n + 3] = 20.0f;
+                    n++;
+                }
+            }
+        }
+    }
     return n;
 }
 

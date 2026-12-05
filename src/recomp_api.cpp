@@ -1695,6 +1695,31 @@ extern "C" uint32_t tooie_camera_turn_speed(uint32_t game_speed_bits) {
 // user's marks: camera 924 away -> 0x62B, 636 -> 0x62A; the field at player+0x4D8 switched).
 // Always Detailed moves the second entry's distance (0x80117DE0, 800.0) out to 1e9, after
 // checking both model ids are where expected; Auto puts 800.0 back.
+// Video > Draw Distance (0.9.109). func_800DE498, the shared model renderer, culls a model
+// further than 4000 units from the camera when it's further than 50 x its size x its draw scale
+// (0x800DE654..0x800DE688: f2 = scale * radius * D_8012C830 * 50.0, kept as the model's max
+// distance if under the default 30000); then max x the zoom factor (func_800E42C0) against the
+// distance. Banjo-Kazooie's modelRender does the same. Far doubles the 50, Very Far quadruples
+// it; the 30000 cap and the level geometry are untouched.
+static std::atomic<int> g_bt_draw_distance{ 1 };
+extern "C" void bt_set_draw_distance(int level) { g_bt_draw_distance.store(level); }
+extern "C" void tooie_draw_distance(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    const int level = g_bt_draw_distance.load(std::memory_order_relaxed);
+    if (level <= 0) return;
+    ctx->f2.fl *= (level >= 2) ? 4.0f : 2.0f;
+}
+// Video > Model Detail (0.9.109). Models carry level-of-detail branches in their geo layout:
+// func_800DD214 (cmd 8 of the geo command table at *0x8012CF8C; Banjo-Kazooie's
+// modelRender_geoCmd_LOD) draws a branch when min < distance <= max, comparing squares; the
+// squared distance is in f0 at 0x800DD298. High divides it by 16 (the distance by 4).
+static std::atomic<int> g_bt_model_detail{ 1 };
+extern "C" void bt_set_model_detail(int level) { g_bt_model_detail.store(level); }
+extern "C" void tooie_model_lod(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    if (g_bt_model_detail.load(std::memory_order_relaxed) <= 0) return;
+    ctx->f0.fl *= (1.0f / 16.0f);
+}
 static std::atomic<bool> g_bt_always_detailed{ false };
 extern "C" void bt_set_always_detailed(int on) { g_bt_always_detailed.store(on != 0); }
 

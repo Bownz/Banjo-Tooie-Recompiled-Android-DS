@@ -23127,6 +23127,7 @@ L_800DD26C:
     after_2:
     // 0x800DD294: lw          $a2, 0x1C($sp)
     ctx->r6 = MEM_W(ctx->r29, 0X1C);
+    tooie_model_lod(rdram, ctx);
     // 0x800DD298: lwc1        $f2, 0xC($a2)
     ctx->f2.u32l = MEM_W(ctx->r6, 0XC);
     // 0x800DD29C: mul.s       $f4, $f2, $f2
@@ -26896,6 +26897,7 @@ L_800DE604:
     CHECK_FR(ctx, 6);
     NAN_CHECK(ctx->f4.fl); NAN_CHECK(ctx->f6.fl); 
     ctx->f2.fl = MUL_S(ctx->f4.fl, ctx->f6.fl);
+    tooie_draw_distance(rdram, ctx);
     // 0x800DE678: c.lt.s      $f2, $f0
     CHECK_FR(ctx, 2);
     CHECK_FR(ctx, 0);

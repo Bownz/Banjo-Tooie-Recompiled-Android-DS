@@ -1433,6 +1433,7 @@ public final class BottomScreenView extends View {
     private long tagAt;
     private float padGrow = 1f;
     private boolean notesShown = true;
+    private final Paint fillPaintEnemy = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF notesRect = new RectF();
 
     private static String objectName(int kind) {
@@ -1455,6 +1456,7 @@ public final class BottomScreenView extends View {
             case GameState.OBJ_SILO: return "Warp silo";
             case GameState.OBJ_JAMJARS: return "Jamjars (moves)";
             case GameState.OBJ_CHEATO: return "Cheato page";
+            case GameState.OBJ_ENEMY: return "Enemy";
             default: return null;
         }
     }
@@ -1917,6 +1919,13 @@ public final class BottomScreenView extends View {
     }
 
     private void drawObject(Canvas c, int kind, float x, float y, float s) {
+        if (kind == GameState.OBJ_ENEMY) {   // a live enemy (0.9.109): a small red dot, outlined
+            fillPaintEnemy.setColor(Color.rgb(40, 10, 10));
+            c.drawCircle(x, y, 0.75f * s, fillPaintEnemy);
+            fillPaintEnemy.setColor(Color.rgb(230, 50, 40));
+            c.drawCircle(x, y, 0.55f * s, fillPaintEnemy);
+            return;
+        }
         int pad = padModel(kind);
         if (pad >= 0) {
             android.graphics.Bitmap b = GameState.modelIcon(pad, redraw);
