@@ -1683,7 +1683,9 @@ extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
 static std::atomic<bool> g_bt_shadow_hidden{ false };
 extern "C" void bt_set_shadow_hidden(int hidden) { g_bt_shadow_hidden.store(hidden != 0); }
 static std::atomic<uint32_t> g_bt_shadow_model[2]{ {0}, {0} };   // model 0x637 as loaded (0.9.122)
+static std::atomic<uint32_t> g_bt_shadow_calls[2]{ {0}, {0} };   // 0.9.123
 extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    g_bt_shadow_calls[0].fetch_add(1, std::memory_order_relaxed);
     g_bt_shadow_model[0].store(static_cast<uint32_t>(MEM_W(0x10, ctx->r29)), std::memory_order_relaxed);
     if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) {
         ctx->r6 = 0;   // scale 0.0f
@@ -1740,6 +1742,7 @@ extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
 // under Banjo (within 120 units of him across the ground), never above his feet, and hidden with
 // Developer Options > Banjo's Shadow off.
 extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    g_bt_shadow_calls[1].fetch_add(1, std::memory_order_relaxed);
     g_bt_shadow_model[1].store(static_cast<uint32_t>(MEM_W(0x10, ctx->r29)), std::memory_order_relaxed);
     auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
     auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
@@ -1787,6 +1790,23 @@ extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
     auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
     auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
     const gpr pos = ctx->r5, rot = ctx->r6;
+    // 0.9.123: every 2 seconds, one whole game frame of draws near Banjo is logged (the log
+    // only keeps the last minute or two, so 0.9.122's once-per-caller lines had scrolled away).
+    const uint32_t frame = static_cast<uint32_t>(MEM_W(0, static_cast<gpr>(static_cast<int32_t>(0x800459C8U))));
+    static uint32_t dump_frame = 0;
+    static int dump_lines = 0;
+    static uint32_t draws = 0;
+    draws++;
+    if (frame - dump_frame >= 120U) {
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "BTDraw", "2 s: %u model draws, shadow hooks: Banjo's (func_800A5DB0) %u, chbadshad %u",
+                            draws, g_bt_shadow_calls[0].exchange(0), g_bt_shadow_calls[1].exchange(0));
+#endif
+        draws = 0;
+        dump_frame = frame;
+        dump_lines = 0;
+    }
+    const bool dumping = frame == dump_frame && dump_lines < 40;
     if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U) return;
     const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
     const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
@@ -1812,11 +1832,12 @@ extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
         std::lock_guard<std::mutex> lock(m);
         const bool fresh = seen.size() < 64 && std::find(seen.begin(), seen.end(), caller) == seen.end();
         if (fresh) seen.push_back(caller);
-        if (fresh || (steep && steep_logged < 60)) {
-            if (!fresh) steep_logged++;
+        if (fresh || dumping || (steep && steep_logged < 60)) {
+            if (dumping) dump_lines++;
+            else if (!fresh) steep_logged++;
 #ifdef __ANDROID__
-            __android_log_print(ANDROID_LOG_INFO, "BTDraw", "%s caller %08X model %08X%s: pos %+.0f %+.0f %+.0f from Banjo, rot %.1f %.1f %.1f, scale %.3f",
-                                fresh ? "new" : "steep", caller, model, shadow ? " (shadow model)" : "",
+            __android_log_print(ANDROID_LOG_INFO, "BTDraw", "%s %u: caller %08X model %08X%s: pos %+.0f %+.0f %+.0f from Banjo, rot %.1f %.1f %.1f, scale %.3f",
+                                fresh ? "new" : dumping ? "frame" : "steep", frame, caller, model, shadow ? " (shadow model)" : "",
                                 dx, dy, dz, r[0], r[1], r[2], scale);
 #endif
         }
