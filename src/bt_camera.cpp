@@ -1313,7 +1313,21 @@ extern "C" int bt_player_first_person(void) { return g_first_person.load() ? 1 :
 // turned on there.
 extern "C" void bt_camera_frame_begin(uint8_t* rdram) {
     const PlayerState p = read_player(rdram);
-    g_first_person.store(p.valid && p.group == kGroupFirstPerson);
+    // 0.9.122: the C-Up view doesn't use the bsfirstp states: the 07:00 log (user marks before,
+    // during, after) has Banjo in state 152 (bsstand.12, a held stand) the whole time, and of
+    // everything in RAM that differed only during it, the word at 0x80136F64 (by Banjo's
+    // position) went 0 -> 4 -> 0. State 152 alone is also the level-entry stand, so both.
+    const uint32_t view = u32(rdram, 0x80136F64u);
+    const bool cup_view = p.valid && p.state == 152u && view == 4u;
+    g_first_person.store(p.valid && (p.group == kGroupFirstPerson || cup_view));
+    static uint32_t last_view = ~0u;
+    static int view_logged = 0;
+    if (view != last_view && view_logged < 200) {
+        view_logged++;
+        last_view = view;
+        __android_log_print(ANDROID_LOG_INFO, "BTState", "word 0x80136F64 now %u (state %u)%s", view, p.state,
+                            cup_view ? ": C-Up view, right stick aims" : "");
+    }
     // 0.9.121: every change of Banjo's move state, to see what the C-Up egg view is (the right
     // stick still didn't aim there in 0.9.119-120; user, 5 Dec).
     static uint32_t last_state = ~0u;

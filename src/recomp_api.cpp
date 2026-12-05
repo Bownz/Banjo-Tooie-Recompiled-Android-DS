@@ -1682,7 +1682,9 @@ extern "C" void tooie_unit_normal(uint8_t* rdram, recomp_context* ctx) {
 // (the silo-side streak) is the shadow at all.
 static std::atomic<bool> g_bt_shadow_hidden{ false };
 extern "C" void bt_set_shadow_hidden(int hidden) { g_bt_shadow_hidden.store(hidden != 0); }
+static std::atomic<uint32_t> g_bt_shadow_model[2]{ {0}, {0} };   // model 0x637 as loaded (0.9.122)
 extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    g_bt_shadow_model[0].store(static_cast<uint32_t>(MEM_W(0x10, ctx->r29)), std::memory_order_relaxed);
     if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) {
         ctx->r6 = 0;   // scale 0.0f
         return;
@@ -1738,6 +1740,7 @@ extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
 // under Banjo (within 120 units of him across the ground), never above his feet, and hidden with
 // Developer Options > Banjo's Shadow off.
 extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
+    g_bt_shadow_model[1].store(static_cast<uint32_t>(MEM_W(0x10, ctx->r29)), std::memory_order_relaxed);
     auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
     auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
     const gpr pos = ctx->r4, rot = ctx->r5;
@@ -1772,6 +1775,56 @@ extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     if (above) {
         wf(ADD32(pos, 4), b[1] + 4.0f);
     }
+}
+
+// 0.9.122: the silo streak survived both shadow hooks (no BTShadow lines at all in the 07:00
+// log, and Banjo's Shadow Off hid nothing), so Banjo's shadow is drawn some other way. Every model
+// draw goes through func_800DE498 (pos $a1, rot $a2, scale $a3, model at the caller's sp + 0x14):
+// draws of the shadow model (the pointer either shadow hook saw) near Banjo get the same rules
+// wherever they come from, and every caller that draws something at Banjo's feet is logged once
+// (BTDraw), with any steeply tilted draw near him, to find the one that makes the streak.
+extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
+    auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
+    auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
+    const gpr pos = ctx->r5, rot = ctx->r6;
+    if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U) return;
+    const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
+    const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
+    const float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
+    const float dx = p[0] - b[0], dz = p[2] - b[2], dy = p[1] - b[1];
+    if (!(dx * dx + dz * dz < 150.0f * 150.0f) || !(dy > -300.0f && dy < 400.0f)) return;
+    const bool has_rot = (static_cast<uint32_t>(rot) & 0xFF800003U) == 0x80000000U;
+    float r[3] = { 0.0f, 0.0f, 0.0f };
+    if (has_rot) { r[0] = rf(rot); r[1] = rf(ADD32(rot, 4)); r[2] = rf(ADD32(rot, 8)); }
+    const gpr sp = ADD32(ctx->r29, 0xF8);   // the caller's sp (tooie_rt64_model_pos runs after the frame is made)
+    const uint32_t model = static_cast<uint32_t>(MEM_W(0x14, sp));
+    uint32_t caller = static_cast<uint32_t>(ctx->r31);
+    if (caller >= 0x800DE448U && caller < 0x800DE498U) caller = static_cast<uint32_t>(MEM_W(0x1C, sp));   // through func_800DE448
+    float scale; { const uint32_t w = (uint32_t)ctx->r7; std::memcpy(&scale, &w, 4); }
+    auto wrap = [](float a) { if (!std::isfinite(a)) return 999.0f; a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; };
+    const bool steep = has_rot && (std::fabs(wrap(r[0])) > 40.0f || std::fabs(wrap(r[2])) > 40.0f);
+    const bool shadow = model != 0 && (model == g_bt_shadow_model[0].load(std::memory_order_relaxed) ||
+                                       model == g_bt_shadow_model[1].load(std::memory_order_relaxed));
+    static std::mutex m;
+    static std::vector<uint32_t> seen;
+    static int steep_logged = 0;
+    {
+        std::lock_guard<std::mutex> lock(m);
+        const bool fresh = seen.size() < 64 && std::find(seen.begin(), seen.end(), caller) == seen.end();
+        if (fresh) seen.push_back(caller);
+        if (fresh || (steep && steep_logged < 60)) {
+            if (!fresh) steep_logged++;
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "BTDraw", "%s caller %08X model %08X%s: pos %+.0f %+.0f %+.0f from Banjo, rot %.1f %.1f %.1f, scale %.3f",
+                                fresh ? "new" : "steep", caller, model, shadow ? " (shadow model)" : "",
+                                dx, dy, dz, r[0], r[1], r[2], scale);
+#endif
+        }
+    }
+    if (!shadow) return;
+    if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) { ctx->r7 = 0; return; }
+    if (steep) { wf(rot, 0.0f); wf(ADD32(rot, 8), 0.0f); }
+    if (dy > 12.0f) wf(ADD32(pos, 4), b[1] + 4.0f);
 }
 
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {
