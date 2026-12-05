@@ -12917,6 +12917,7 @@ RECOMP_FUNC void func_80014F4C(uint8_t* rdram, recomp_context* ctx) {
     // 0x80014F50: jr          $ra
     // 0x80014F54: lh          $v0, -0x709C($v0)
     ctx->r2 = MEM_H(ctx->r2, -0X709C);
+    tooie_frames_elapsed(rdram, ctx);   // by hand (0.9.120): no toml hook can go after a leaf's last instruction
     return;
     // 0x80014F54: lh          $v0, -0x709C($v0)
     ctx->r2 = MEM_H(ctx->r2, -0X709C);

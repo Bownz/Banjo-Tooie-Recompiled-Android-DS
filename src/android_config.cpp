@@ -947,6 +947,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         static EnumOptionVector full30_options = {
             {0u, "Original", "Original"},
             {1u, "30 Everywhere", "30 Everywhere"},
+            {2u, "60 Test", "60 (Test)"},
         };
         graphics_config.add_enum_option(
             "android_full_30",
@@ -954,8 +955,8 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
             "How often the game itself runs (the 60 FPS smoothing works on top of this). "
             "Original: 30 frames a second, and 20 in the places the N64 couldn't keep up. "
             "30 Everywhere: those places run at 30 too. Some of the game counts frames, so "
-            "things there may run a little faster; switch back if they do. (A 60 option was "
-            "removed in 0.9.119: it sped the game up.)",
+            "things there may run a little faster; switch back if they do. 60 (Test): the game "
+            "itself at 60. It currently runs too fast; it's there to measure why (the log says).",
             full30_options,
             0u
         );

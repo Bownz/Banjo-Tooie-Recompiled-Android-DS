@@ -1784,12 +1784,14 @@ extern "C" void tooie_model_lod(uint8_t* rdram, recomp_context* ctx) {
 // frame time (Banjo-Kazooie's time.c: delta = VI frames elapsed / 60), so it shouldn't speed up,
 // but anything counted in frames would. Minigames asking for 15 (4) are left alone.
 static std::atomic<int> g_bt_frame_rate{ 0 };
+static std::atomic<uint32_t> g_bt_frames_raw{ 0 };   // what func_80014F4C last returned
 static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last asked for
 extern "C" void bt_set_full_30(int mode) { g_bt_frame_rate.store(mode); }
 static uint32_t bt_divisor_for(uint32_t asked) {
     const int mode = g_bt_frame_rate.load(std::memory_order_relaxed);
     if (mode == 1 && asked == 3U) return 2U;
-    // 60 (mode 2) was removed in 0.9.119: the game sped up (user, 5 Dec), so it counts frames.
+    // 60 (mode 2) sped the game up (user, 5 Dec): it's back as a test (0.9.120) while that's tracked down.
+    if (mode == 2 && (asked == 2U || asked == 3U)) return 1U;
     return asked;
 }
 // Once a frame (tooie_rt64_begin_frame): the setting applies at once, not only at the next area.
@@ -1800,6 +1802,35 @@ void bt_apply_frame_rate(uint8_t* rdram, uint32_t current) {
     const uint32_t want = bt_divisor_for(asked);
     if (want != current) {
         MEM_W(0, static_cast<gpr>(static_cast<int32_t>(0x8007913CU))) = static_cast<int32_t>(want);
+    }
+    // While testing 60 (0.9.120): what the game's clock does, every 2 s. func_800D8FA0(frames)
+    // makes the delta (0x8012C760) from the VI frames elapsed (halfword at 0x80078F64, via
+    // func_80014F4C), so at 60 frames should read 1 and the delta 0.0167; if frames stays 2, the
+    // game counts 2 VI frames per frame and runs double speed.
+    static auto last = std::chrono::steady_clock::now();
+    static uint32_t frames_seen = 0;
+    ++frames_seen;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_bt_frame_rate.load(std::memory_order_relaxed) == 2 && now - last > std::chrono::seconds(2)) {
+        const double secs = std::chrono::duration<double>(now - last).count();
+        const uint32_t dw = read_word(rdram, 0x8012C760U);
+        float delta; std::memcpy(&delta, &dw, 4);
+        const int16_t frames = static_cast<int16_t>(MEM_HU(0, static_cast<gpr>(static_cast<int32_t>(0x80078F64U))));
+        std::fprintf(stderr, "[fps60] divisor %u, game frames/s %.1f, VI frames per game frame %d (raw %u), delta %.4f (x%.2f real time)\n",
+                     read_word(rdram, 0x8007913CU), frames_seen / secs, int(frames), g_bt_frames_raw.load(), double(delta), frames_seen / secs * double(delta));
+        frames_seen = 0;
+        last = now;
+    }
+}
+// func_80014F4C returns the VI frames elapsed since the last game frame; the main loop feeds it to
+// func_800D8FA0, which makes the game's delta. At 60 (Game Frame Rate test), more than the divisor
+// (1) can't be real time passing at that rate, so it's limited to the divisor (0.9.120).
+extern "C" void tooie_frames_elapsed(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    const int32_t frames = static_cast<int32_t>(ctx->r2);
+    g_bt_frames_raw.store(static_cast<uint32_t>(frames), std::memory_order_relaxed);
+    if (g_bt_frame_rate.load(std::memory_order_relaxed) == 2 && frames > 1) {
+        ctx->r2 = 1;
     }
 }
 extern "C" void tooie_frame_divisor(uint8_t* rdram, recomp_context* ctx) {
