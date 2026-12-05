@@ -37,6 +37,7 @@
 
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity);   // src/android_config.cpp
 extern "C" int bt_right_stick_is_buttons(void);                                // src/main.cpp (Z held)
+extern "C" int bt_camera_assist(void);                                         // src/android_config.cpp
 
 namespace {
 
@@ -415,6 +416,15 @@ float g_ground_y = 0.0f, g_frame_y = 0.0f, g_frame_speed = 0.0f;
 int g_air_frames = 0;
 bool g_floating = false;
 float g_lead = 0.0f;
+// Camera assists (0.9.97, user 4 Dec: "in modern games they still have some automatic movement to
+// a degree ... to help with walking through tunnels or walking up/down a hill"). Offsets on top of
+// the player's own angle and distance, eased in and out, paused while the stick is in use.
+float g_hands_off = 0.0f;        // 1/60 s since the right stick was last used
+float g_auto_elev = 0.0f;        // degrees added to the player's angle
+float g_auto_dist = 1.0f;        // times the player's distance
+float g_slope_ahead = 0.0f;      // rise per unit run of the ground ahead of Banjo
+float g_tight = 0.0f;            // 0..1: a tunnel, a low ceiling, walls close round the camera
+float g_swing = 0.0f;            // degrees a frame the camera slides round an obstruction
 
 float g_banjo_last[3] = {};
 bool g_banjo_last_valid = false;
@@ -583,6 +593,8 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_recenter_close = g_close;
     }
     g_recenter_request = false;
+    if (sx != 0.0f || sy != 0.0f) g_hands_off = 0.0f;
+    else g_hands_off += dt60;
     if (sx != 0.0f) {
         g_recentering = false;
         g_follow_strong = false;
@@ -605,10 +617,13 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         // After recentering: keeps behind Banjo as he runs, until the stick turns the camera.
         const float follow = clampf(g_speed / 600.0f, 0.0f, 1.0f);
         if (follow > 0.02f && std::fabs(diff) < 135.0f) yawStep += diff * 0.035f * follow * dt60;
-    } else if (g_idle > 75.0f) {
-        // Gentle follow while running; never while running towards the camera.
+    } else if (g_idle > 75.0f - 45.0f * g_tight) {
+        // Gentle follow while running; never while running towards the camera. In a tunnel it
+        // starts sooner and keeps behind him more firmly, since there's nothing to see to the
+        // sides (0.9.97).
         const float follow = clampf(g_speed / 900.0f, 0.0f, 1.0f);
-        if (follow > 0.05f && std::fabs(diff) < 120.0f) yawStep += diff * 0.008f * follow * dt60;
+        const float rate = 0.008f + 0.03f * g_tight;
+        if (follow > 0.05f && std::fabs(diff) < 120.0f + 15.0f * g_tight) yawStep += diff * rate * follow * dt60;
         // ...and slowly back to the usual angle and distance (on the ground only).
         if (g_idle > 110.0f && grounded_view && follow > 0.2f) {
             g_elev += (kUsualElev - g_elev) * 0.006f * follow * dt60;
@@ -728,12 +743,81 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         g_focus[2] += ((banjo[2] + hz * g_lead) - g_focus[2]) * 0.35f;
     }
 
+    // ---- assists (0.9.97): what a modern camera does on its own, on top of the player's
+    // angle and distance, easing in and out; held while the stick is in use and for half a
+    // second after, so they never fight the player ----
+    const bool assist = bt_camera_assist() && g_hands_off > 30.0f && !g_recentering && !g_floating && active;
+    {
+        // Hills: the ground 300 ahead of Banjo the way he's running. Uphill the camera drops a
+        // little to look up the slope; downhill it rises to see down it.
+        float wantSlope = 0.0f;
+        if (g_air_frames == 0 && g_speed > 200.0f && g_heading_valid && haveFloor) {
+            const float ax = banjo[0] + std::sin(g_heading * kDeg) * 300.0f;
+            const float az = banjo[2] + std::cos(g_heading * kDeg) * 300.0f;
+            float ay;
+            if (g_col.floorBelow(ax, kongY + 400.0f, az, ay) && std::fabs(ay - floorY) < 600.0f) {
+                wantSlope = clampf((ay - floorY) / 300.0f, -1.2f, 1.2f);
+            }
+        }
+        g_slope_ahead += (wantSlope - g_slope_ahead) * clampf(0.04f * dt60, 0.0f, 1.0f);
+
+        // Tight spaces: a ceiling within 450 above Banjo's head, or the camera kept in by walls
+        // (reach under 0.6) for a while.
+        float wantTight = 0.0f;
+        {
+            const float head[3] = { banjo[0], kongY + kHeadUp, banjo[2] };
+            const float up[3] = { banjo[0], kongY + kHeadUp + 450.0f, banjo[2] };
+            if (g_col.trace(head, up) <= 1.0f) wantTight = 1.0f;
+            if (g_reach < 0.6f && g_blocked_frames < 20) wantTight = std::max(wantTight, 0.7f);
+        }
+        g_tight += (wantTight - g_tight) * clampf((wantTight > g_tight ? 0.05f : 0.02f) * dt60, 0.0f, 1.0f);
+
+        // What they add up to: on a hill up to +/-14 degrees (more down a slope, which needs
+        // it); in a tunnel, low behind Banjo (about 4 degrees) and 30% closer.
+        float targetElev = 0.0f, targetDist = 1.0f;
+        if (assist) {
+            targetElev = clampf(g_slope_ahead > 0.0f ? -g_slope_ahead * 12.0f : -g_slope_ahead * 18.0f, -10.0f, 14.0f);
+            if (g_tight > 0.01f) {
+                const float low = 4.0f - g_elev;   // brings the player's angle to about 4 degrees
+                targetElev = targetElev * (1.0f - g_tight) + std::min(low, targetElev) * g_tight;
+                targetDist = 1.0f - 0.3f * g_tight;
+            }
+        }
+        // Eases in over about a second, out a little faster once the stick takes over.
+        const float k = clampf((assist ? 0.035f : 0.06f) * dt60, 0.0f, 1.0f);
+        g_auto_elev += (targetElev - g_auto_elev) * k;
+        g_auto_dist += (targetDist - g_auto_dist) * k;
+    }
+    const float useElev = clampf(g_elev + g_auto_elev, std::min(g_elev, min_elev(g_base * g_close * g_auto_dist)), kTopElev);
+
     // ---- where the camera wants to be: on its arc round the focus ----
-    const float radius = g_base * g_close;
-    const float horizD = radius * std::cos(g_elev * kDeg);
+    float radius = g_base * g_close * g_auto_dist;
+    const float horizD = radius * std::cos(useElev * kDeg);
     const float sy0 = std::sin(g_yaw * kDeg), cy0 = std::cos(g_yaw * kDeg);
-    const float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(g_elev * kDeg),
+    const float want[3] = { g_focus[0] + sy0 * horizD, g_focus[1] + radius * std::sin(useElev * kDeg),
                             g_focus[2] + cy0 * horizD };
+
+    // Blocked: look 25 degrees either way; if one side is clearly more open, slide round towards
+    // it (up to 2 degrees a frame), like a modern camera easing out from behind a pillar or a
+    // tunnel bend. Never while the player is turning it.
+    {
+        float wantSwing = 0.0f;
+        if (assist && g_reach < 0.75f) {
+            const float start0[3] = { banjo[0], kongY + kHeadUp, banjo[2] };
+            float open[2];
+            for (int side = 0; side < 2; side++) {
+                const float a = (g_yaw + (side ? 25.0f : -25.0f)) * kDeg;
+                const float alt[3] = { g_focus[0] + std::sin(a) * horizD, want[1], g_focus[2] + std::cos(a) * horizD };
+                open[side] = std::min(1.0f, g_col.trace(start0, alt));
+            }
+            const float best = std::max(open[0], open[1]);
+            if (best > g_reach + 0.2f && std::fabs(open[0] - open[1]) > 0.15f) {
+                wantSwing = (open[1] > open[0] ? 2.0f : -2.0f) * clampf((best - g_reach) * 2.0f, 0.0f, 1.0f);
+            }
+        }
+        g_swing += (wantSwing - g_swing) * clampf(0.2f * dt60, 0.0f, 1.0f);
+        if (std::fabs(g_swing) > 0.01f) g_yaw = wrap360(g_yaw + g_swing * dt60 * 0.5f);
+    }
 
     // ---- collision: traced from Banjo's head out; blocked, it comes in at once (a little short
     // of the surface), and eases back out once it's been clear for a moment ----

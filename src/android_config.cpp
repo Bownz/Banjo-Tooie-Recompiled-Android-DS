@@ -100,6 +100,7 @@ namespace {
     std::atomic<bool> analog_camera{ true };     // Analog Camera (0.9.85): the right stick turns the camera
     std::atomic<int> camera_sensitivity{ 3 };    // 1..5
     std::atomic<bool> camera_invert_x{ false };
+    std::atomic<bool> camera_assist{ true };     // Camera Assist (0.9.97): slopes, tunnels, obstructions
     std::atomic<bool> glitch_capture{ false };   // Video > Glitch Capture (GlitchReporter.java)
 
     std::filesystem::path config_file(const char* name) {
@@ -338,6 +339,21 @@ namespace {
         config.add_option_change_callback("android_camera_invert",
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 camera_invert_x.store(std::get<uint32_t>(cur) == 1u);
+                save_touch_config(context);
+            });
+        config.add_enum_option(
+            "android_camera_assist",
+            "Camera Assist",
+            "On: the Analog Camera helps on its own, like modern games: it looks up a hill as Banjo "
+            "climbs and down a slope as he goes down, drops low and stays behind him in tunnels and "
+            "under low ceilings, and slides round a wall or pillar that's in the way. It waits while "
+            "you're using the right stick. Off: it only moves when you move it.",
+            on_off,
+            1u
+        );
+        config.add_option_change_callback("android_camera_assist",
+            [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+                camera_assist.store(std::get<uint32_t>(cur) == 1u);
                 save_touch_config(context);
             });
         config.add_enum_option(
@@ -897,6 +913,7 @@ void bt::android::initialize_config(const recompui::config::GeneralTabOptions& g
         option(t, "android_analog_camera"),
         option(t, "android_camera_sensitivity"),
         option(t, "android_camera_invert"),
+        option(t, "android_camera_assist"),
         header("Touch"),
         option(t, "android_touch_controls"),
         edit_touch,
@@ -1146,6 +1163,11 @@ Java_io_github_bownz_btrecomp_GameState_nativeBottomSettings(JNIEnv*, jclass) {
 // Analog Camera (0.9.85; src/recomp_api.cpp tooie_analog_camera, and the C-Up / C-Down kept in
 // src/main.cpp). The right stick's sideways push, -1..1 (deadzone applied; inverted if asked),
 // and the camera speed setting 1..5. Returns 0 while the Analog Camera is off.
+// Camera Assist (0.9.97; src/bt_camera.cpp): 1 when on.
+extern "C" int bt_camera_assist(void) {
+    return camera_assist.load() ? 1 : 0;
+}
+
 extern "C" int bt_analog_camera_stick(float* x, float* y, int* sensitivity) {
     if (!analog_camera.load()) return 0;
     float sx = 0.0f, sy = 0.0f;
