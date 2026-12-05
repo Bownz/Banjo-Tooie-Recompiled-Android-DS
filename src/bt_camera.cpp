@@ -133,6 +133,38 @@ PlayerState read_player(const uint8_t* rdram) {
     return p;
 }
 
+// The nearest live enemy within range of Banjo, from the game's actor table (u32 at 0x80136EE0:
+// record size 0x9C, first, end; +0x04 position, +0x10 the overlay's entry stub that says what it
+// is, +0x66 bit 0x40 in use). The same enemy stubs as the bottom screen's map (map_render.cpp;
+// bt-android-actors.md).
+bool nearest_enemy(const uint8_t* rdram, const float banjo[3], float range, float& ox, float& oz) {
+    static const uint32_t kEnemyStubs[] = {
+        0x800865D8u, 0x80085F48u, 0x80085F50u, 0x80086648u, 0x80085CA8u, 0x80085CB0u, 0x80085C98u,
+        0x80085D60u, 0x800865C8u, 0x800860C8u, 0x800860D0u, 0x800860D8u, 0x80086650u, 0x80085F38u,
+        0x80085F40u, 0x80086DD0u, 0x80086DD8u, 0x80086DE0u, 0x80087410u, 0x80086F60u, 0x80086F68u,
+        0x80085F28u, 0x80085F30u, 0x80086F20u, 0x80086F28u, 0x80086D90u, 0x80086D98u, 0x80086F00u,
+        0x80085CC8u, 0x80086968u, 0x80086DB8u, 0x800872C0u, 0x800872C8u,
+    };
+    const uint32_t h = u32(rdram, 0x80136EE0u);
+    if (!in_ram(h, 12) || u32(rdram, h) != 0x9Cu) return false;
+    const uint32_t first = u32(rdram, h + 4), end = u32(rdram, h + 8);
+    if (end <= first || (end - first) % 0x9Cu != 0 || (end - first) / 0x9Cu > 4000u || !in_ram(first, end - first)) return false;
+    float best = range * range;
+    bool found = false;
+    for (uint32_t a = first; a < end; a += 0x9Cu) {
+        if ((u16(rdram, a + 0x66) & 0x40) == 0) continue;
+        const uint32_t stub = u32(rdram, a + 0x10);
+        bool enemy = false;
+        for (uint32_t e : kEnemyStubs) if (e == stub) { enemy = true; break; }
+        if (!enemy) continue;
+        const float x = f32(rdram, a + 4), y = f32(rdram, a + 8), z = f32(rdram, a + 12);
+        if (!std::isfinite(x) || !std::isfinite(z) || std::fabs(y - banjo[1]) > 600.0f) continue;
+        const float dx = x - banjo[0], dz = z - banjo[2], d2 = dx * dx + dz * dz;
+        if (d2 < best && d2 > 60.0f * 60.0f) { best = d2; ox = x; oz = z; found = true; }
+    }
+    return found;
+}
+
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float smooth(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); }
 float wrap180(float a) {
@@ -852,6 +884,19 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
         if (g_idle > 110.0f && grounded_view && follow > 0.2f) {
             g_elev += (usual_elev() - g_elev) * 0.006f * follow * dt60;
             g_close += (1.0f - g_close) * 0.006f * follow * dt60;
+        }
+    }
+    // Enemies (0.9.111, with Camera Assist): when one is close and off to the side, the camera
+    // turns slowly until it's within 35 degrees of the middle of the view, so a fight stays on
+    // screen. Never one behind the camera, never while the stick is in use or recentering.
+    if (bt_camera_assist() && active && !g_recentering && g_hands_off > 20.0f) {
+        float ex, ez;
+        if (nearest_enemy(rdram, banjo, 900.0f, ex, ez)) {
+            const float bearing = wrap360(std::atan2(ex - banjo[0], ez - banjo[2]) / kDeg);
+            const float d = wrap180(bearing - wrap360(g_yaw + yawStep + 180.0f));
+            if (std::fabs(d) > 35.0f && std::fabs(d) < 130.0f) {
+                yawStep -= (d > 0.0f ? -1.0f : 1.0f) * (std::fabs(d) - 35.0f) * 0.03f * dt60;
+            }
         }
     }
     g_yaw = wrap360(g_yaw + yawStep);

@@ -1689,16 +1689,27 @@ extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     const float banjoY = rf(static_cast<gpr>(static_cast<int32_t>(0x80136F54U)));
     auto wrap = [](float a) { if (!std::isfinite(a)) return 999.0f; a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; };
     const bool steep = std::fabs(wrap(r[0])) > 40.0f || std::fabs(wrap(r[2])) > 40.0f;
-    const bool odd = steep || !(scale > 0.0f && scale < 1.5f) || std::fabs(p[1] - banjoY) > 400.0f;
+    // Walking into a silo's side, the floor the game finds under Banjo can be the silo's rim,
+    // above his feet: the shadow was put up there, and with the floor switching between the
+    // ground and the rim from frame to frame it streaked up and down the silo (user, 5 Dec, on
+    // 0.9.110: "it's specifically when I'm walking against the silo"). A floor can't be above his
+    // feet, so the shadow goes no higher than them (0.9.111).
+    const bool above = std::isfinite(banjoY) && p[1] > banjoY + 12.0f;
+    const bool odd = steep || above || !(scale > 0.0f && scale < 1.5f) || std::fabs(p[1] - banjoY) > 400.0f;
     static int logged = 0;
     if (odd && logged < 40) {
         logged++;
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_INFO, "BTShadow", "shadow: rot %.1f %.1f %.1f scale %.3f pos %.0f %.0f %.0f floor %.0f banjo y %.0f%s",
-                            r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : "");
+                            r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : (above ? " -> down to his feet" : ""));
 #endif
         std::fprintf(stderr, "[shadow] rot %.1f %.1f %.1f scale %.3f pos %.0f %.0f %.0f floor %.0f banjo y %.0f%s\n",
-                     r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : "");
+                     r[0], r[1], r[2], scale, p[0], p[1], p[2], floorY, banjoY, steep ? " -> flattened" : (above ? " -> down to his feet" : ""));
+    }
+    if (above) {
+        const float y = banjoY + 4.0f;   // the game's own lift off the floor (BK: +4)
+        uint32_t w; std::memcpy(&w, &y, 4);
+        MEM_W(4, pos) = (int32_t)w;
     }
     if (steep) {
         const float zero = 0.0f;

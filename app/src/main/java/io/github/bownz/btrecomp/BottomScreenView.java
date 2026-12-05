@@ -1079,6 +1079,23 @@ public final class BottomScreenView extends View {
             stroke.setColor(INK);
             c.drawLine(bx - hr * 0.45f, y3 + hr * 0.45f, bx + hr * 0.45f, y3 - hr * 0.45f, stroke);
         }
+        // The Enemies layer (0.9.111): the live enemies' red dots, on or off.
+        float y4 = y3 + 2 * hr + 0.6f * u;
+        enemiesRect.set(bx - hr, y4 - hr, bx + hr, y4 + hr);
+        hexButton(c, bx, y4, hr, null);
+        fillPaintEnemy.setAlpha(enemiesShown ? 255 : 90);
+        fillPaintEnemy.setColor(Color.rgb(40, 10, 10));
+        fillPaintEnemy.setAlpha(enemiesShown ? 255 : 90);
+        c.drawCircle(bx, y4, hr * 0.36f, fillPaintEnemy);
+        fillPaintEnemy.setColor(Color.rgb(230, 50, 40));
+        fillPaintEnemy.setAlpha(enemiesShown ? 255 : 90);
+        c.drawCircle(bx, y4, hr * 0.27f, fillPaintEnemy);
+        fillPaintEnemy.setAlpha(255);
+        if (!enemiesShown) {
+            stroke.setStrokeWidth(0.6f * u);
+            stroke.setColor(INK);
+            c.drawLine(bx - hr * 0.45f, y4 + hr * 0.45f, bx + hr * 0.45f, y4 - hr * 0.45f, stroke);
+        }
 
         // Compass (north is up on this map).
         float cr = 3.6f * u, ccx = r.left + 1.8f * u + cr, ccy = r.bottom - 1.8f * u - cr;
@@ -1406,6 +1423,7 @@ public final class BottomScreenView extends View {
                 if (minor && whole > 0.5f) continue;
                 boolean note = kind == GameState.OBJ_NOTES || kind == GameState.OBJ_CLEF;
                 if (note && !notesShown) continue;   // the Notes layer is off
+                if (kind == GameState.OBJ_ENEMY && !enemiesShown) continue;   // the Enemies layer is off
                 // A lower floor's map still shows the rest of the area (0.9.15), so things up
                 // there stay; only those right over Banjo's floor are left out.
                 if (mapCap < GameState.WHOLE && o[i + 1] > mapCap && nearBanjo(o[i], o[i + 2])) continue;
@@ -1433,6 +1451,8 @@ public final class BottomScreenView extends View {
     private long tagAt;
     private float padGrow = 1f;
     private boolean notesShown = true;
+    private boolean enemiesShown = true;
+    private final RectF enemiesRect = new RectF();
     private final Paint fillPaintEnemy = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF notesRect = new RectF();
 
@@ -1475,6 +1495,7 @@ public final class BottomScreenView extends View {
         for (int i = 0; i + 3 < o.length; i += 4) {
             int kind = (int) o[i + 3];
             if ((kind == GameState.OBJ_NOTES || kind == GameState.OBJ_CLEF) && !notesShown) continue;
+            if (kind == GameState.OBJ_ENEMY && !enemiesShown) continue;
             if (objectName(kind) == null) continue;
             float ix = r.centerX() + (o[i] - cx) * s, iy = r.centerY() + (o[i + 2] - cz) * s;
             boolean refill = kind == GameState.OBJ_EGGS || kind == GameState.OBJ_FEATHERS || kind == GameState.OBJ_GOLD_FEATHERS || kind == GameState.OBJ_SWITCH_FEATHERS;
@@ -2227,6 +2248,7 @@ public final class BottomScreenView extends View {
             layersLoaded = true;
             try {
                 notesShown = getContext().getSharedPreferences("map_layers", android.content.Context.MODE_PRIVATE).getBoolean("notes", true);
+                enemiesShown = getContext().getSharedPreferences("map_layers", android.content.Context.MODE_PRIVATE).getBoolean("enemies", true);
             } catch (RuntimeException ignored) {
                 // default
             }
@@ -3746,6 +3768,17 @@ public final class BottomScreenView extends View {
         if (!bookOpen && !buttonsOut && mapImage != null && action == MotionEvent.ACTION_DOWN) {
             if (zoomInRect.contains(x, y)) { zoom(1); return true; }
             if (zoomOutRect.contains(x, y)) { zoom(-1); return true; }
+            if (enemiesRect.contains(x, y)) {
+                enemiesShown = !enemiesShown;
+                try {
+                    getContext().getSharedPreferences("map_layers", android.content.Context.MODE_PRIVATE).edit().putBoolean("enemies", enemiesShown).apply();
+                } catch (RuntimeException ignored) {
+                    // not kept
+                }
+                Haptics.tap(this);
+                invalidate();
+                return true;
+            }
             if (notesRect.contains(x, y)) {
                 notesShown = !notesShown;
                 try {
