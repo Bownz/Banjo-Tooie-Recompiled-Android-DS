@@ -70,6 +70,48 @@ index 0f7de83..7541a3c 100644
  
  namespace modpaths {
      constexpr std::string_view default_mod_extension = "nrm";
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 4ae9b3a..2a7b3ca 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -184,6 +184,13 @@ extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
+ 
+ void set_dummy_vi(bool odd);
+ 
++#if defined(__ANDROID__)
++// Banjo-Tooie Android port (0.9.127): when set and it returns true, it has waited for the next VI
++// itself (tied to the screen's refresh), so the VI thread counts one VI instead of sleeping to its
++// own 60 Hz clock, which drifts against the screen's and made frames land unevenly.
++bool (*ultramodern_android_vi_wait)() = nullptr;
++#endif
++
+ void vi_thread_func() {
+     ultramodern::set_native_thread_name("VI Thread");
+     // This thread should be prioritized over every other thread in the application, as it's what allows
+@@ -209,10 +216,23 @@ void vi_thread_func() {
+             // printf("Skipping the next VI wait\n");
+             next = std::chrono::high_resolution_clock::now();
+         }
++#if defined(__ANDROID__)
++        const bool display_paced = (ultramodern_android_vi_wait != nullptr) && ultramodern_android_vi_wait();
++        if (!display_paced) {
++            ultramodern::sleep_until(next);
++        }
++#else
+         ultramodern::sleep_until(next);
++#endif
+         auto time_now = ultramodern::time_since_start();
+         // Calculate how many VIs have passed
+         uint64_t new_total_vis = (time_now * (60 * ultramodern::get_speed_multiplier()) / 1000ms) + 1;
++#if defined(__ANDROID__)
++        if (display_paced) {
++            // One VI per refresh. (Back on the clock, a lead of over a second is dropped above.)
++            new_total_vis = total_vis + 1;
++        }
++#endif
+         if (new_total_vis > total_vis + 1) {
+             //printf("Skipped % " PRId64 " frames in VI interupt thread!\n", new_total_vis - total_vis - 1);
+         }
 diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
 index 9944a02..2e282ea 100644
 --- a/ultramodern/src/mesgqueue.cpp
@@ -102,7 +144,7 @@ index 9944a02..2e282ea 100644
      if (!block) {
          // If non-blocking, fail if the queue is full.
 diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
-index 6e3ed18..6eed542 100644
+index d47a386..a9b3884 100644
 --- a/ultramodern/src/threads.cpp
 +++ b/ultramodern/src/threads.cpp
 @@ -110,6 +110,26 @@ void ultramodern::set_native_thread_name(const std::string& name) {

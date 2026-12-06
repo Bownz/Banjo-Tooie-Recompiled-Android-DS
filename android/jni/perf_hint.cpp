@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -287,4 +288,94 @@ extern "C" bool bt_android_gpu_keep_awake() {
 
 extern "C" int64_t bt_android_perf_hint_now_ns() {
     return now_ns();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The game's VI tied to the screen (0.9.127). The runtime's VI thread ticks on its own 60 Hz
+// clock, which drifts against the screen's refresh, so at Game Frame Rate 60 frames landed at
+// random points between refreshes: the 17:12 log had 15-28% of presents arriving ~25 ms apart
+// (a repeated frame each) and the user's 17:22 video judders in steady turns. With this on, the
+// VI thread waits for the screen's refresh instead (every refresh on 60 Hz, every 2nd on 120 Hz),
+// from AChoreographer on a thread of its own. Off at 30 and on screens that aren't a multiple of
+// 60 Hz; any trouble (no refresh within 50 ms) falls back to the clock for that VI.
+#include <android/choreographer.h>
+#include <android/looper.h>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
+
+extern bool (*ultramodern_android_vi_wait)();
+
+namespace {
+    std::mutex vsync_mutex;
+    std::condition_variable vsync_cv;
+    uint64_t vsync_count = 0;
+    std::atomic<int64_t> vsync_period_ns{ 0 };
+    std::atomic<bool> vsync_wanted{ false };
+    std::atomic<bool> vsync_thread_started{ false };
+    uint64_t vi_last_count = 0;
+
+    void vsync_frame(long frame_time_ns, void* data) {
+        static int64_t last = 0;
+        static double avg = 0.0;
+        const int64_t t = static_cast<int64_t>(frame_time_ns);
+        if (last != 0) {
+            const int64_t d = t - last;
+            if (d > 3000000 && d < 50000000) {
+                avg = (avg <= 0.0) ? double(d) : avg * 0.95 + double(d) * 0.05;
+                vsync_period_ns.store(static_cast<int64_t>(avg), std::memory_order_relaxed);
+            }
+        }
+        last = t;
+        {
+            std::lock_guard<std::mutex> lock(vsync_mutex);
+            vsync_count++;
+        }
+        vsync_cv.notify_all();
+        if (vsync_wanted.load(std::memory_order_relaxed)) {
+            AChoreographer_postFrameCallback(AChoreographer_getInstance(), vsync_frame, data);
+        } else {
+            vsync_thread_started.store(false);   // the looper thread ends below
+            last = 0;
+        }
+    }
+
+    void vsync_thread() {
+        ALooper* looper = ALooper_prepare(0);
+        (void)looper;
+        AChoreographer* ch = AChoreographer_getInstance();
+        if (ch == nullptr) { vsync_thread_started.store(false); return; }
+        AChoreographer_postFrameCallback(ch, vsync_frame, nullptr);
+        while (vsync_thread_started.load()) {
+            ALooper_pollOnce(100, nullptr, nullptr, nullptr);
+        }
+    }
+
+    bool vsync_vi_wait() {
+        if (!vsync_wanted.load(std::memory_order_relaxed)) return false;
+        const int64_t period = vsync_period_ns.load(std::memory_order_relaxed);
+        if (period <= 0) return false;
+        // Refreshes per VI: 1 at 60 Hz, 2 at 120 Hz; anything else isn't a fit.
+        const double per = 16666667.0 / double(period);
+        const long n = std::lround(per);
+        if (n < 1 || n > 4 || std::fabs(per - double(n)) > 0.03 * double(n)) return false;
+        std::unique_lock<std::mutex> lock(vsync_mutex);
+        if (vi_last_count == 0 || vsync_count > vi_last_count + 4 * uint64_t(n)) vi_last_count = vsync_count;
+        const uint64_t target = vi_last_count + uint64_t(n);
+        if (!vsync_cv.wait_for(lock, std::chrono::milliseconds(50), [&] { return vsync_count >= target; })) {
+            vi_last_count = 0;
+            return false;
+        }
+        vi_last_count = target;
+        return true;
+    }
+}
+
+extern "C" void bt_android_set_vsync_vi(bool on) {
+    vsync_wanted.store(on);
+    ultramodern_android_vi_wait = vsync_vi_wait;
+    if (on && !vsync_thread_started.exchange(true)) {
+        std::thread(vsync_thread).detach();
+    }
+    __android_log_print(ANDROID_LOG_INFO, log_tag, "VI tied to the screen's refresh: %s", on ? "on" : "off");
 }

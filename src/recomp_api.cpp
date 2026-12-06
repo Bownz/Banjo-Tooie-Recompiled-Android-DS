@@ -1973,6 +1973,7 @@ static std::atomic<uint32_t> g_bt_frames_raw{ 0 };   // what func_80014F4C last 
 static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last asked for
 #if defined(__ANDROID__)
 extern "C" void rt64_android_set_game_native_rate(int enabled);   // android/patches/rt64-android.patch
+extern "C" void bt_android_set_vsync_vi(bool on);                   // android/jni/perf_hint.cpp
 #endif
 // 0.9.121: at 60 the game draws every frame, so RT64 stops adding in-between frames (with them
 // as well it never held a steady 60; RT64's Frame Rate at 30 fixed it by hand; user, 5 Dec).
@@ -1980,6 +1981,7 @@ extern "C" void bt_set_full_30(int mode) {
     g_bt_frame_rate.store(mode);
 #if defined(__ANDROID__)
     rt64_android_set_game_native_rate(mode == 2 ? 1 : 0);
+    bt_android_set_vsync_vi(mode == 2);   // 0.9.127
 #endif
 }
 static uint32_t bt_divisor_for(uint32_t asked) {
