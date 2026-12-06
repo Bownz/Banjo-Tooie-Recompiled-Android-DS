@@ -1893,7 +1893,11 @@ extern "C" int tooie_projected_shadow(uint8_t* rdram, recomp_context* ctx) {
     if (banjos && g_bt_shadow_hidden.load(std::memory_order_relaxed)) return 0;
     const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     const bool steep = !std::isfinite(len) || len < 1e-4f || n[1] / len < 0.7071f;
-    const bool above = banjos && p[1] > b[1] + 12.0f;
+    // 0.9.126: 0.9.125 got rid of the spike, but on the silo the plane still came out 7-17
+    // above his feet (17:11 log), and only over 12 was lowered, so the flattened silhouette cut
+    // through his legs and he looked black (user, 6 Dec). Near Banjo the plane now never goes
+    // over 2 above his feet, and when the floor was a wall it's put right at them.
+    const bool above = banjos && (p[1] > b[1] + 2.0f || (steep && p[1] > b[1]));
     static int logged = 0;
     if ((steep || above) && logged < 60) {
         logged++;
@@ -1904,7 +1908,7 @@ extern "C" int tooie_projected_shadow(uint8_t* rdram, recomp_context* ctx) {
 #endif
     }
     if (steep) { wf(nrm, 0.0f); wf(ADD32(nrm, 4), 1.0f); wf(ADD32(nrm, 8), 0.0f); }
-    if (above) wf(ADD32(pos, 4), b[1] + 1.0f);
+    if (above) wf(ADD32(pos, 4), b[1] + 0.5f);
     return 1;
 }
 
