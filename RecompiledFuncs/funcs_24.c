@@ -3900,6 +3900,7 @@ RECOMP_FUNC void func_800A61D4(uint8_t* rdram, recomp_context* ctx) {
 RECOMP_FUNC void func_800A6250(uint8_t* rdram, recomp_context* ctx) {
     uint64_t hi = 0, lo = 0, result = 0;
     int c1cs = 0;
+    if (!tooie_projected_shadow(rdram, ctx)) return;   // by hand (0.9.125)
     // 0x800A6250: addiu       $sp, $sp, -0x250
     ctx->r29 = ADD32(ctx->r29, -0X250);
     // 0x800A6254: sw          $ra, 0x34($sp)

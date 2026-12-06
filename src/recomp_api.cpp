@@ -1685,7 +1685,6 @@ extern "C" void bt_set_shadow_hidden(int hidden) { g_bt_shadow_hidden.store(hidd
 static std::atomic<uint32_t> g_bt_shadow_model[2]{ {0}, {0} };   // model 0x637 as loaded (0.9.122)
 static std::atomic<uint32_t> g_bt_shadow_calls[2]{ {0}, {0} };   // 0.9.123
 extern "C" void tooie_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
-    g_bt_shadow_calls[0].fetch_add(1, std::memory_order_relaxed);
     g_bt_shadow_model[0].store(static_cast<uint32_t>(MEM_W(0x10, ctx->r29)), std::memory_order_relaxed);
     if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) {
         ctx->r6 = 0;   // scale 0.0f
@@ -1771,7 +1770,7 @@ extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     const uint32_t self = static_cast<uint32_t>(ctx->r16);
     float sc; { const uint32_t w = (uint32_t)ctx->r6; std::memcpy(&sc, &w, 4); }
 #ifdef __ANDROID__
-    if (every < 150 || every % 30 == 0) {
+    if (every < 10 || every % 600 == 0) {
         __android_log_print(ANDROID_LOG_INFO, "BTShadow", "chbadshad %08X: %+.0f %+.0f %+.0f from Banjo, rot %.1f %.1f %.1f, scale %.3f, a3 %08X",
                             self, p[0] - b[0], p[1] - b[1], p[2] - b[2], r[0], r[1], r[2], sc, (uint32_t)ctx->r7);
     }
@@ -1821,7 +1820,7 @@ extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
     draws++;
     if (frame - dump_frame >= 120U) {
 #ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_INFO, "BTDraw", "2 s: %u model draws, shadow hooks: Banjo's (func_800A5DB0) %u, chbadshad %u",
+        __android_log_print(ANDROID_LOG_INFO, "BTDraw", "2 s: %u model draws, shadow draws: projected (func_800A6250) %u, chbadshad %u",
                             draws, g_bt_shadow_calls[0].exchange(0), g_bt_shadow_calls[1].exchange(0));
 #endif
         draws = 0;
@@ -1868,6 +1867,45 @@ extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
     if (g_bt_shadow_hidden.load(std::memory_order_relaxed)) { ctx->r7 = 0; return; }
     if (steep) { wf(rot, 0.0f); wf(ADD32(rot, 8), 0.0f); }
     if (dy > 12.0f) wf(ADD32(pos, 4), b[1] + 4.0f);
+}
+
+// 0.9.125: Banjo's shadow, found at last. Tooie draws it as a projected shadow: func_800A6250
+// (from func_800A69F0 / func_800A6B24 / func_800A6DAC) builds a matrix that flattens the
+// owner's own model onto the floor plane along a light direction ($a3), from the floor's normal
+// ($a2, 3 floats) and a point on it ($a1, whose y func_800A69F0 sets to the floor height), then
+// draws the model through it (the two draws at Banjo's feet in the 0.9.123/124 BTDraw logs).
+// Walking into a silo's side, the floor found is the silo's sloped rim above Banjo's feet, so his
+// silhouette is projected onto a steep plane: the dark spike. A plane steeper than 45 degrees
+// becomes level, and near Banjo the plane goes no higher than his feet. Banjo's Shadow Off (the
+// developer option) skips the draw. Returns 0 to skip.
+extern "C" int tooie_projected_shadow(uint8_t* rdram, recomp_context* ctx) {
+    auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
+    auto wf = [&](gpr a, float v) { uint32_t w; std::memcpy(&w, &v, 4); MEM_W(0, a) = (int32_t)w; };
+    const gpr pos = ctx->r5, nrm = ctx->r6;
+    if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U || (static_cast<uint32_t>(nrm) & 0xFF800003U) != 0x80000000U) return 1;
+    const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
+    const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
+    const float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
+    const float n[3] = { rf(nrm), rf(ADD32(nrm, 4)), rf(ADD32(nrm, 8)) };
+    const float dx = p[0] - b[0], dz = p[2] - b[2];
+    const bool banjos = std::isfinite(dx) && std::isfinite(dz) && dx * dx + dz * dz < 100.0f * 100.0f;
+    g_bt_shadow_calls[0].fetch_add(1, std::memory_order_relaxed);
+    if (banjos && g_bt_shadow_hidden.load(std::memory_order_relaxed)) return 0;
+    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    const bool steep = !std::isfinite(len) || len < 1e-4f || n[1] / len < 0.7071f;
+    const bool above = banjos && p[1] > b[1] + 12.0f;
+    static int logged = 0;
+    if ((steep || above) && logged < 60) {
+        logged++;
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_INFO, "BTShadow", "projected shadow%s: normal %.2f %.2f %.2f, plane %+.0f %+.0f %+.0f from Banjo%s%s",
+                            banjos ? " (Banjo's)" : "", n[0], n[1], n[2], dx, p[1] - b[1], dz,
+                            steep ? " -> level" : "", above ? " -> down to his feet" : "");
+#endif
+    }
+    if (steep) { wf(nrm, 0.0f); wf(ADD32(nrm, 4), 1.0f); wf(ADD32(nrm, 8), 0.0f); }
+    if (above) wf(ADD32(pos, 4), b[1] + 1.0f);
+    return 1;
 }
 
 extern "C" void tooie_camera_recenter(uint8_t* rdram, recomp_context* ctx) {

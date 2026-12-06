@@ -114,6 +114,7 @@ void tooie_frame_divisor(uint8_t* rdram, recomp_context* ctx);
 void tooie_frames_elapsed(uint8_t* rdram, recomp_context* ctx);
 void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx);
 void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx);
+int tooie_projected_shadow(uint8_t* rdram, recomp_context* ctx);
 // Diagnostics (0.9.90): which of func_800A4878's checks kept the camera from turning this frame
 // (1 func_800A4D40, 2 func_8009CC68, 3 func_800F65D0, 4 the byte at (player+0x38)+0x3B).
 // Inserted by hand in RecompiledFuncs/funcs_23.c (not in banjotooie.us.toml: they sit inside
