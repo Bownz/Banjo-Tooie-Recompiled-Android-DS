@@ -1762,6 +1762,28 @@ extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     auto wrap = [](float a) { if (!std::isfinite(a)) return 999.0f; a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; };
     const bool steep = std::fabs(wrap(r[0])) > 40.0f || std::fabs(wrap(r[2])) > 40.0f;
     const bool above = banjos && p[1] > b[1] + 12.0f;
+    // 0.9.124: chbadshad drew only while Banjo walked into the silo (23:35 log: 33, 120 and 91
+    // draws in those 2-second windows, none otherwise), yet never within 150 units of him or
+    // steeply tilted. Log every one: where it is from Banjo, its tilt, scale and alpha, and,
+    // for each new actor, the first 0x60 bytes of its record (to find what it belongs to).
+    static int every = 0;
+    static std::vector<uint32_t> actors;
+    const uint32_t self = static_cast<uint32_t>(ctx->r16);
+    float sc; { const uint32_t w = (uint32_t)ctx->r6; std::memcpy(&sc, &w, 4); }
+#ifdef __ANDROID__
+    if (every < 150 || every % 30 == 0) {
+        __android_log_print(ANDROID_LOG_INFO, "BTShadow", "chbadshad %08X: %+.0f %+.0f %+.0f from Banjo, rot %.1f %.1f %.1f, scale %.3f, a3 %08X",
+                            self, p[0] - b[0], p[1] - b[1], p[2] - b[2], r[0], r[1], r[2], sc, (uint32_t)ctx->r7);
+    }
+    if (actors.size() < 8 && std::find(actors.begin(), actors.end(), self) == actors.end() &&
+        (self & 0xFF800003U) == 0x80000000U) {
+        actors.push_back(self);
+        char line[640]; int o = 0;
+        for (int i = 0; i < 0x60 && o < 600; i += 4) o += std::snprintf(line + o, sizeof(line) - o, "%08X ", (uint32_t)MEM_W(i, static_cast<gpr>(static_cast<int32_t>(self))));
+        __android_log_print(ANDROID_LOG_INFO, "BTShadow", "chbadshad %08X record: %s", self, line);
+    }
+#endif
+    every++;
     static int logged = 0;
     if ((steep || above) && logged < 40) {
         logged++;
