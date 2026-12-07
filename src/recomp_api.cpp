@@ -2035,7 +2035,10 @@ extern "C" void tooie_frames_elapsed(uint8_t* rdram, recomp_context* ctx) {
     // the last game frame are known. When a frame ran late (one refresh missed), the game now
     // moves two steps' worth instead of one, so it catches up instead of slowing down and
     // stuttering (up to 2; the game thread was near its limit, at 55-60 frames a second).
-    if (g_bt_frame_rate.load(std::memory_order_relaxed) == 2) {
+    // 0.9.130: off again. It ran the game at double speed (user, 6 Dec): the frame counter at
+    // 0x800459C8 doesn't advance once per game frame at 60, so two refreshes always seemed to
+    // have passed. Back to a fixed 1/60 per frame until it's keyed to something reliable.
+    if (false && g_bt_frame_rate.load(std::memory_order_relaxed) == 2) {
         const uint64_t vi = bt_android_vi_count();
         const uint32_t frame = static_cast<uint32_t>(MEM_W(0, static_cast<gpr>(static_cast<int32_t>(0x800459C8U))));
         static uint64_t last_vi = 0;
