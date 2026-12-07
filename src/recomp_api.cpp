@@ -1974,6 +1974,7 @@ static std::atomic<uint32_t> g_bt_divisor_asked{ 0 };   // what the game last as
 #if defined(__ANDROID__)
 extern "C" void rt64_android_set_game_native_rate(int enabled);   // android/patches/rt64-android.patch
 extern "C" void bt_android_set_vsync_vi(bool on);                   // android/jni/perf_hint.cpp
+extern "C" uint64_t bt_android_vi_count();                          // 0 unless the VI is tied to the screen
 #endif
 // 0.9.121: at 60 the game draws every frame, so RT64 stops adding in-between frames (with them
 // as well it never held a steady 60; RT64's Frame Rate at 30 fixed it by hand; user, 5 Dec).
@@ -2029,6 +2030,26 @@ extern "C" void tooie_frames_elapsed(uint8_t* rdram, recomp_context* ctx) {
     if (g_bt_frame_rate.load(std::memory_order_relaxed) == 2 && frames > 1) {
         ctx->r2 = 1;
     }
+#if defined(__ANDROID__)
+    // 0.9.128: with the VI tied to the screen (0.9.127), the refreshes that really went by since
+    // the last game frame are known. When a frame ran late (one refresh missed), the game now
+    // moves two steps' worth instead of one, so it catches up instead of slowing down and
+    // stuttering (up to 2; the game thread was near its limit, at 55-60 frames a second).
+    if (g_bt_frame_rate.load(std::memory_order_relaxed) == 2) {
+        const uint64_t vi = bt_android_vi_count();
+        const uint32_t frame = static_cast<uint32_t>(MEM_W(0, static_cast<gpr>(static_cast<int32_t>(0x800459C8U))));
+        static uint64_t last_vi = 0;
+        static uint32_t last_frame = 0;
+        static int32_t steps = 1;
+        if (vi != 0 && frame != last_frame) {
+            const uint64_t passed = last_vi == 0 ? 1 : vi - last_vi;
+            steps = static_cast<int32_t>(std::clamp<uint64_t>(passed, 1, 2));
+            last_vi = vi;
+            last_frame = frame;
+        }
+        if (vi != 0) ctx->r2 = steps;
+    }
+#endif
 }
 extern "C" void tooie_frame_divisor(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram;

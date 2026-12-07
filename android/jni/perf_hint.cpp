@@ -303,6 +303,7 @@ extern "C" int64_t bt_android_perf_hint_now_ns() {
 #include <chrono>
 #include <condition_variable>
 #include <thread>
+#include <pthread.h>
 
 extern bool (*ultramodern_android_vi_wait)();
 
@@ -314,6 +315,9 @@ namespace {
     std::atomic<bool> vsync_wanted{ false };
     std::atomic<bool> vsync_thread_started{ false };
     uint64_t vi_last_count = 0;
+    std::atomic<uint64_t> vi_count{ 0 };
+    uint32_t vi_tied = 0, vi_clock = 0;
+    auto vi_log_at = std::chrono::steady_clock::now();
 
     void vsync_frame(long frame_time_ns, void* data) {
         static int64_t last = 0;
@@ -341,6 +345,7 @@ namespace {
     }
 
     void vsync_thread() {
+        pthread_setname_np(pthread_self(), "BT VSync");
         ALooper* looper = ALooper_prepare(0);
         (void)looper;
         AChoreographer* ch = AChoreographer_getInstance();
@@ -351,8 +356,22 @@ namespace {
         }
     }
 
+    bool vsync_vi_wait_inner();
     bool vsync_vi_wait() {
         if (!vsync_wanted.load(std::memory_order_relaxed)) return false;
+        const bool tied = vsync_vi_wait_inner();
+        vi_count.fetch_add(1, std::memory_order_relaxed);
+        (tied ? vi_tied : vi_clock)++;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - vi_log_at > std::chrono::seconds(10)) {
+            vi_log_at = now;
+            __android_log_print(ANDROID_LOG_INFO, log_tag, "[vsync] last 10 s: %u VIs on the screen's refresh, %u on the clock (refresh %.2f ms)",
+                                vi_tied, vi_clock, double(vsync_period_ns.load()) / 1e6);
+            vi_tied = vi_clock = 0;
+        }
+        return tied;
+    }
+    bool vsync_vi_wait_inner() {
         const int64_t period = vsync_period_ns.load(std::memory_order_relaxed);
         if (period <= 0) return false;
         // Refreshes per VI: 1 at 60 Hz, 2 at 120 Hz; anything else isn't a fit.
@@ -369,6 +388,10 @@ namespace {
         vi_last_count = target;
         return true;
     }
+}
+
+extern "C" uint64_t bt_android_vi_count() {
+    return (vsync_wanted.load(std::memory_order_relaxed) && vsync_period_ns.load(std::memory_order_relaxed) > 0) ? vi_count.load(std::memory_order_relaxed) : 0;
 }
 
 extern "C" void bt_android_set_vsync_vi(bool on) {
