@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <vector>
+#include <unordered_map>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1801,6 +1802,58 @@ extern "C" void tooie_actor_shadow_draw(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+// 0.9.131: the blink detector. The user sees things vanish for a moment and come back, with
+// either camera, and can't make it happen again. Every model draw (func_800DE498) is keyed by
+// its position pointer and model; one drawn on 20+ frames in a row, then missing for 1-3 frames,
+// then drawn again, is logged (BTBlink) with where it is, how far from Banjo and the camera, its
+// scale and area. (It sees what reaches the renderer: the game deciding not to draw something.
+// The renderer's own size cull happens later and isn't covered.)
+static std::atomic<uint32_t> g_bt_draw_frame{ 0 };   // counted in tooie_rt64_begin_frame
+static void bt_blink_check(uint8_t* rdram, recomp_context* ctx, gpr pos) {
+    struct Seen { uint32_t last; uint32_t run; float p[3]; };
+    static std::unordered_map<uint64_t, Seen> seen;
+    static uint32_t cleaned = 0;
+    static int logged = 0;
+    static auto window = std::chrono::steady_clock::now();
+    static int window_logs = 0;
+    auto rf = [&](gpr a) { const uint32_t w = (uint32_t)MEM_W(0, a); float f; std::memcpy(&f, &w, 4); return f; };
+    const uint32_t cur = g_bt_draw_frame.load(std::memory_order_relaxed);
+    const gpr sp = ADD32(ctx->r29, 0xF8);
+    const uint32_t model = static_cast<uint32_t>(MEM_W(0x14, sp));
+    const uint64_t key = (uint64_t(static_cast<uint32_t>(pos)) << 32) | model;
+    Seen& s = seen[key];
+    if (s.last == cur && s.run > 0) return;   // drawn twice this frame
+    const uint32_t gap = s.run == 0 ? 0 : cur - s.last;
+    const float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
+    if (gap >= 2 && gap <= 4 && s.run >= 20) {
+        const float moved = std::sqrt((p[0] - s.p[0]) * (p[0] - s.p[0]) + (p[1] - s.p[1]) * (p[1] - s.p[1]) + (p[2] - s.p[2]) * (p[2] - s.p[2]));
+        const auto now = std::chrono::steady_clock::now();
+        if (now - window > std::chrono::seconds(1)) { window = now; window_logs = 0; }
+        if (moved < 400.0f && logged < 400 && window_logs < 6) {
+            logged++;
+            window_logs++;
+            const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
+            const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
+            const float db = std::sqrt((p[0] - b[0]) * (p[0] - b[0]) + (p[1] - b[1]) * (p[1] - b[1]) + (p[2] - b[2]) * (p[2] - b[2]));
+            float scale; { const uint32_t w = (uint32_t)ctx->r7; std::memcpy(&scale, &w, 4); }
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "BTBlink", "missing %u frame%s after %u: model %08X at %.0f %.0f %.0f (pos %08X), %.0f from Banjo, scale %.3f, map 0x%X",
+                                gap - 1, gap - 1 == 1 ? "" : "s", s.run, model, p[0], p[1], p[2], static_cast<uint32_t>(pos), db, scale,
+                                static_cast<uint32_t>(MEM_H(0, static_cast<gpr>(static_cast<int32_t>(0x80132DC2U)))) & 0xFFFFu);
+#endif
+        }
+    }
+    s.run = (gap == 1) ? s.run + 1 : 1;
+    s.last = cur;
+    std::memcpy(s.p, p, sizeof s.p);
+    if (cur - cleaned > 600) {
+        cleaned = cur;
+        for (auto it = seen.begin(); it != seen.end();) {
+            if (cur - it->second.last > 300) it = seen.erase(it); else ++it;
+        }
+    }
+}
+
 // 0.9.122: the silo streak survived both shadow hooks (no BTShadow lines at all in the 07:00
 // log, and Banjo's Shadow Off hid nothing), so Banjo's shadow is drawn some other way. Every model
 // draw goes through func_800DE498 (pos $a1, rot $a2, scale $a3, model at the caller's sp + 0x14):
@@ -1829,6 +1882,7 @@ extern "C" void tooie_model_draw_probe(uint8_t* rdram, recomp_context* ctx) {
     }
     const bool dumping = frame == dump_frame && dump_lines < 40;
     if ((static_cast<uint32_t>(pos) & 0xFF800003U) != 0x80000000U) return;
+    bt_blink_check(rdram, ctx, pos);
     const gpr banjo_at = static_cast<gpr>(static_cast<int32_t>(0x80136F50U));
     const float b[3] = { rf(banjo_at), rf(ADD32(banjo_at, 4)), rf(ADD32(banjo_at, 8)) };
     const float p[3] = { rf(pos), rf(ADD32(pos, 4)), rf(ADD32(pos, 8)) };
@@ -2083,6 +2137,7 @@ static void bt_apply_player_detail(uint8_t* rdram) {
 
 extern "C" void tooie_rt64_begin_frame(uint8_t* rdram, recomp_context* ctx) {
     (void)ctx;
+    g_bt_draw_frame.fetch_add(1, std::memory_order_relaxed);
     bt_camera_new_frame();
     bt_camera_frame_begin(rdram);
     bt_apply_player_detail(rdram);
