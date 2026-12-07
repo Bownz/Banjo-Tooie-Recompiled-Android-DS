@@ -706,12 +706,20 @@ void compute(uint8_t* rdram, const float banjo[3], const float gameEye[3], float
     float dt = g_time_valid ? std::chrono::duration<float>(now - g_last_time).count() : 1.0f / 30.0f;
     g_last_time = now;
     g_time_valid = true;
+    // 0.9.129: the game's own delta for this frame (0x8012C760, what Banjo moves by), not the
+    // time between our calls. Game frames don't run at even times on the phone (presents 14 and
+    // 25 ms apart), so the clock made the camera go a little too far one frame and too short
+    // the next while Banjo moved evenly: the judder when moving and turning, gone with Analog
+    // Camera off (user, 6 Dec, at Game Frame Rate 60).
+    {
+        const uint32_t w = u32(rdram, 0x8012C760u);
+        float game_dt;
+        std::memcpy(&game_dt, &w, 4);
+        if (std::isfinite(game_dt) && game_dt > 0.004f && game_dt < 0.11f) dt = game_dt;
+    }
     dt = clampf(dt, 1.0f / 120.0f, 1.0f / 10.0f);
     const float dt60 = dt * 60.0f;   // DK64's frame delta units
-    {
-        const uint32_t div = u32(rdram, 0x8007913Cu);
-        g_fs = (div >= 1u && div <= 4u) ? float(div) * 0.5f : 1.0f;
-    }
+    g_fs = clampf(dt * 30.0f, 0.25f, 2.0f);   // was the divisor x 0.5: the same at steady rates
 
     g_col.update(rdram);
     g_col.updateProps(rdram, banjo);
